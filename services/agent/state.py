@@ -25,6 +25,12 @@ class AgentState(TypedDict, total=False):
     incident_category: str | None
     incident_action: str | None
     incident_target_status: str | None
+    incident_date: str | None
+    incident_location_id: str | None
+    incident_create_category: str | None
+    incident_description: str | None
+    incident_reporter_id: str | None
+    incident_customer_id: str | None
     tool_results: list[dict] | None
     tool_answer: str | None
     final_answer: str | None

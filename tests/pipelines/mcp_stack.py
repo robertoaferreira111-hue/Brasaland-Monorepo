@@ -24,7 +24,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 _ROOT = Path(__file__).resolve().parents[2]
 _AUDIENCE = "https://mcp.test/mcp"
-_SCOPES = "incidents.read,inventory.read"
+_SCOPES = "incidents.read,incidents.write,inventory.read"
 
 
 class Stack:
@@ -157,6 +157,7 @@ class Stack:
                 "MCP_AUTH_RESOURCE": _AUDIENCE,
                 "MCP_AUTH_SCOPES": _SCOPES,
                 "MCP_AUTH_INCIDENTS_SCOPE": "incidents.read",
+                "MCP_AUTH_INCIDENTS_WRITE_SCOPE": "incidents.write",
                 "MCP_AUTH_INVENTORY_SCOPE": "inventory.read",
                 "MCP_HOST": "127.0.0.1",
                 "MCP_PORT": str(self.mcp_port),
@@ -186,7 +187,7 @@ class Stack:
                 self._logs.append(line)
 
         threading.Thread(target=_drain, name="mcp-logs", daemon=True).start()
-        deadline = time.time() + 30
+        deadline = time.time() + 45
         while time.time() < deadline:
             if self._mcp.poll() is not None:
                 raise RuntimeError(f"MCP server exited\n{''.join(self._logs)}")
@@ -198,7 +199,7 @@ class Stack:
             if response.status_code == 200:
                 return
             time.sleep(0.2)
-        raise RuntimeError("MCP server did not become healthy")
+        raise RuntimeError("MCP server did not become healthy\n" + "".join(self._logs))
 
 
 def _incidents_app():
@@ -268,7 +269,7 @@ def _agent_token_for(issuer: str, key: object) -> str:
             "aud": _AUDIENCE,
             "sub": "agent-user",
             "client_id": "agent-support",
-            "scope": "incidents.read",
+            "scope": "incidents.read incidents.write",
             "iat": now - 30,
             "exp": now + 600,
         },

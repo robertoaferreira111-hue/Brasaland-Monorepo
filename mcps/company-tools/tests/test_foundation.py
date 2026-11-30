@@ -27,8 +27,9 @@ VALID_ENV = {
     "MCP_AUTH_ISSUER": "https://issuer.test",
     "MCP_AUTH_AUDIENCE": "https://mcp.test/mcp",
     "MCP_AUTH_RESOURCE": "https://mcp.test/mcp",
-    "MCP_AUTH_SCOPES": "incidents.read,inventory.read",
+    "MCP_AUTH_SCOPES": "incidents.read,incidents.write,inventory.read",
     "MCP_AUTH_INCIDENTS_SCOPE": "incidents.read",
+    "MCP_AUTH_INCIDENTS_WRITE_SCOPE": "incidents.write",
     "MCP_AUTH_INVENTORY_SCOPE": "inventory.read",
 }
 
@@ -59,8 +60,9 @@ def test_configuration_validation() -> None:
     assert settings.transport == "streamable-http"
     assert settings.port == 8080
     assert settings.incidents_timeout_seconds == 5.0
-    assert settings.mcp_auth_scopes == ("incidents.read", "inventory.read")
+    assert settings.mcp_auth_scopes == ("incidents.read", "incidents.write", "inventory.read")
     assert settings.incidents_scope == "incidents.read"
+    assert settings.incidents_write_scope == "incidents.write"
     assert settings.inventory_scope == "inventory.read"
     assert settings.inventory_api_base_url is None
 
@@ -119,6 +121,7 @@ def test_missing_configuration() -> None:
         "MCP_AUTH_RESOURCE",
         "MCP_AUTH_SCOPES",
         "MCP_AUTH_INCIDENTS_SCOPE",
+        "MCP_AUTH_INCIDENTS_WRITE_SCOPE",
         "MCP_AUTH_INVENTORY_SCOPE",
     ):
         env = {key: value for key, value in VALID_ENV.items() if key != name}

@@ -14,3 +14,12 @@ class StorageError(Exception):
 
 class DataIntegrityError(Exception):
     """A stored supplier document cannot be loaded into the domain model."""
+
+
+class IllegalTransition(Exception):
+    """A status change is not one of the two legal incident transitions."""
+
+    def __init__(self, current: str, requested: str) -> None:
+        self.current = current
+        self.requested = requested
+        super().__init__(f"Illegal transition from {current} to {requested}.")

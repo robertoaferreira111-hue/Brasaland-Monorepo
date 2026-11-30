@@ -16,14 +16,17 @@ Create `mcps/company-tools/.env`. Do not commit it.
 | `INCIDENTS_API_BASE_URL` | Base URL of the running incidents API. No path suffix. |
 | `INCIDENTS_API_TIMEOUT_SECONDS` | A number greater than 0. |
 | `INCIDENTS_API_TOKEN` | Staff bearer for that API. Not the MCP access token. |
-| `MCP_AUTH_ISSUER` | HTTPS origin of a compliant OIDC issuer. No trailing discovery path. |
-| `MCP_AUTH_AUDIENCE` | Value the access token must carry in `aud`. |
+| `MCP_AUTH_ISSUER` | Logto OIDC origin, for example `https://<tenant>.logto.app/oidc`. No trailing discovery path. |
+| `MCP_AUTH_AUDIENCE` | Logto API resource indicator. The access token must carry it in `aud`. |
 | `MCP_AUTH_RESOURCE` | Protected-resource identifier. Use the public MCP URL, including `/mcp`, once Codespaces assigns it. |
-| `MCP_AUTH_SCOPES` | `incidents.read,inventory.read` |
+| `MCP_AUTH_SCOPES` | `incidents.read,incidents.write,inventory.read` |
 | `MCP_AUTH_INCIDENTS_SCOPE` | `incidents.read` |
+| `MCP_AUTH_INCIDENTS_WRITE_SCOPE` | `incidents.write` |
 | `MCP_AUTH_INVENTORY_SCOPE` | `inventory.read` |
 
-Both tool scopes must be members of `MCP_AUTH_SCOPES` and must differ. `INVENTORY_API_BASE_URL` stays empty until an inventory read contract exists.
+The product owner named Logto as the issuer. Create a Logto API resource whose indicator is `MCP_AUTH_AUDIENCE`, and add scopes `incidents.read`, `incidents.write`, and `inventory.read`. All three must be members of `MCP_AUTH_SCOPES`. The write scope must differ from the read scope and from the catalog scope.
+
+`INVENTORY_API_BASE_URL` stays empty. Catalog reads call `GET /suppliers` on `INCIDENTS_API_BASE_URL`.
 
 ## 2. Issuer discovery and JWKS
 
@@ -72,9 +75,13 @@ Use Streamable HTTP against the server's `/mcp` path. Record the HTTP status and
 | Token `not-a-jwt`, or any token the issuer JWKS cannot verify | HTTP 401, `AUTH_INVALID_TOKEN`, message `The OAuth access token is invalid or expired.` |
 | Token with `exp` in the past, beyond the validator leeway | HTTP 401, `AUTH_INVALID_TOKEN`, same message. Expiry is not a separate code. |
 | Valid token, `tools/list` | HTTP 200. Both `manage_incident_ticket` and `query_inventory` appear, with their input schemas. |
-| Valid token whose `scope` includes `incidents.read`, `manage_incident_ticket` action `get_status` or `list` | HTTP 200. A successful call returns incident data from the live GET API. This is not a create or a status update. |
+| Valid token whose `scope` includes `incidents.read`, `manage_incident_ticket` action `get_status` or `list` | HTTP 200. A successful call returns incident data from the live GET API. |
+| Valid token whose `scope` includes `incidents.write`, action `create` with `date`, `location_id`, `category`, `description`, and `reporter_id` | HTTP 200. The tool result contains the created incident, status `OPEN`, and a server-assigned `BRS-######`. |
+| Valid token whose `scope` includes `incidents.write`, action `update` from `OPEN` to `CLOSED` or `DISCARDED` | HTTP 200. The tool result contains the updated incident. |
+| Valid token whose `scope` includes `incidents.write`, action `update` that repeats a status or leaves `CLOSED` or `DISCARDED` | HTTP 200 with tool body `ILLEGAL_TRANSITION`. The message names the attempted transition. |
+| Valid token whose `scope` is only `incidents.read`, action `create` or `update` | HTTP 200 with tool body `INSUFFICIENT_SCOPE`. No write is sent. |
 | Valid token whose `scope` is only `inventory.read`, `manage_incident_ticket` action `list` | HTTP 200 with tool body `INSUFFICIENT_SCOPE` and message `The access token does not include the scope required for this operation.` This is an authorization result, not HTTP 401. |
-| Valid token whose `scope` includes `incidents.read`, action `create` | HTTP 200 with tool body `VALIDATION_ERROR`: `The incidents API exposes read routes only. Create was not sent.` Scope is checked before that rejection. A token without `incidents.read` receives `INSUFFICIENT_SCOPE` instead. |
+| Valid token whose `scope` includes `inventory.read`, `query_inventory` action `list` or `get` | HTTP 200. The body is supplier data from `GET /suppliers`. |
 | `query_inventory` action `update`, or any call that sets `quantity` or `stock` | Tool body `INVENTORY_WRITE_FORBIDDEN`. The write check runs before the inventory scope check. |
 
 ## 7. Evidence to keep

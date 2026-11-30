@@ -4,9 +4,7 @@ Status: **pending**. No Playground session has been run. A localhost URL is not 
 
 ## Access
 
-The MCP server is in the local working tree. `feat/mcp-company-tools`, `main`, and `origin/main` point at the same commit, and that commit does not contain this server. A Codespace created from `origin/main` will not have `mcps/company-tools`.
-
-Before opening a Codespace, the working tree has to be present there. Putting it on the remote requires an explicit Git write, which is not authorized in this phase. Do not treat a Codespace of `origin/main` as a test of this server.
+Open the Codespace from `feat/mcp-company-tools`. A Codespace of `origin/main` does not contain this server.
 
 `gh` on the machine used for Phase 5.2B was logged in and lacked the `codespace` scope. Refresh it in a terminal you control:
 
@@ -51,9 +49,10 @@ Show these, in order:
 3. Both input schemas are visible.
 4. `manage_incident_ticket` with action `get_status` and a `ticket_id` that `GET /api/incidents` already returns. The id shape is `BRS-######`.
 5. `manage_incident_ticket` with action `list`.
-6. `query_inventory` with action `update`. The result is `INVENTORY_WRITE_FORBIDDEN` and the message `Inventory tool is read-only. Write operations are not permitted on this MCP server.`
+6. `query_inventory` with action `list` or `get`. The result is supplier data from the live directory, not a telemetry row.
+7. `query_inventory` with action `update`. The result is `INVENTORY_WRITE_FORBIDDEN` and the message `Inventory tool is read-only. Write operations are not permitted on this MCP server.`
 
-`create`, status `update`, and inventory `product` or `stock` are not successful operations. With a token that has the matching scope they return `VALIDATION_ERROR`. Record them only as the current rejection, not as a completed write or stock lookup.
+`create` must show a new `BRS-######` incident with status `OPEN`. `update` must show `CLOSED` or `DISCARDED` only when the previous status was `OPEN`. An illegal transition must show `ILLEGAL_TRANSITION` and name that transition.
 
 ## Evidence
 

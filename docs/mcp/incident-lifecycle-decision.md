@@ -1,27 +1,25 @@
-# Incident lifecycle — owner decision request
+# Incident lifecycle — product owner decision
 
-No create or status-update route is added by this document. The reference solution's POST and status examples are not a contract. `company-BRIEFING.md` and `CONTEXT.md` do not define one.
+Approved on 30 November 2026. The incidents API may add `POST /api/incidents` and `PATCH /api/incidents/{incident_id}/status`. The OpenAPI test may list those methods.
 
-## What the repository already does
+## Create
 
-- `services/api/app/routers/incidents.py` registers `GET /api/incidents` and `GET /api/incidents/{incident_id}` only.
-- `tests/test_incidents_api.py` `test_openapi_lists_read_routes_only` asserts those OpenAPI methods are GET, and that `POST /api/incidents` returns 405.
-- Stored records use `IncidentRecord`: `incident_id` (`BRS-######`), `date`, `location_id`, `category`, `description`, `status`, `customer_id`, `satisfaction_score`, `reporter_id`. Extra fields are rejected by that model. `incident_id`, `date`, `status`, and `reporter_id` are required on a stored record. `location_id`, `category`, `description`, `customer_id`, and `satisfaction_score` may be absent. `satisfaction_score`, when present, is an integer from 1 to 5.
-- List filters already accepted on GET are status `OPEN`, `CLOSED`, or `DISCARDED`, and category `CUSTOMER_COMPLAINT`, `EQUIPMENT`, `SUPPLY`, `FOOD_QUALITY`, or `STAFF`.
-- The incidents API authenticates with the existing staff bearer. That credential is `INCIDENTS_API_TOKEN` on the MCP server. It is not the MCP access token.
-- CSV seeding inserts missing ids from `data/raw/incidents-brasaland.csv`. It is not a client create API.
-- MCP action `create` returns `VALIDATION_ERROR` with `The incidents API exposes read routes only. Create was not sent.` Action `update` returns `VALIDATION_ERROR` with `The incidents API has no status-update route. The requested transition was not sent.` Neither call leaves the MCP process. The incidents scope is checked first: a token without `incidents.read` receives `INSUFFICIENT_SCOPE` instead.
+`POST /api/incidents` accepts `date`, `location_id`, `category`, `description`, `reporter_id`, and optional `customer_id`.
 
-## Decisions required before any write route
+The server assigns `incident_id` as `BRS-` plus six digits, the next number after the highest stored id. The initial status is `OPEN`. `satisfaction_score` stays null.
 
-Answer these in writing. Do not treat an example payload as the answer.
+`incident_id`, `status`, and `satisfaction_score` are rejected with 422. The create model uses `extra = "forbid"`.
 
-1. Which stored fields may a client send on create, and which of those are required?
-2. Who assigns `incident_id`: the client or the server?
-3. Who sets `date` and `reporter_id`?
-4. Which transitions among `OPEN`, `CLOSED`, and `DISCARDED` are legal, and from which starting status?
-5. What should the API return for a missing field, an unknown status, and an illegal transition? Name the HTTP status. Do not reuse the MCP `VALIDATION_ERROR` body as that HTTP contract unless you decide to.
-6. Does a write use the same staff bearer as GET?
-7. May `test_openapi_lists_read_routes_only` change so POST or a status route is no longer a 405?
+## Status change
 
-Until those answers exist, the MCP tool must keep rejecting `create` and `update` without sending a write.
+`PATCH /api/incidents/{incident_id}/status` accepts only `status`. It is not a generic patch of the incident.
+
+Legal transitions are `OPEN` to `CLOSED` and `OPEN` to `DISCARDED`. `CLOSED` and `DISCARDED` are terminal.
+
+A missing id is 404. A status outside `OPEN`, `CLOSED`, and `DISCARDED` is 422. The same status, or any other transition, is 409. The 409 detail names the attempted transition: `Illegal transition from {current} to {requested}.`
+
+## Authentication and MCP
+
+Both writes require the same staff bearer as the reads.
+
+In MCP, `list` and `get_status` require `MCP_AUTH_INCIDENTS_SCOPE` (`incidents.read`). `create` and `update` require `MCP_AUTH_INCIDENTS_WRITE_SCOPE` (`incidents.write`). A read token that calls create or update receives `INSUFFICIENT_SCOPE` and no HTTP write is sent.

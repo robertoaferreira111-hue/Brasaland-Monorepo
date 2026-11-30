@@ -25,6 +25,7 @@ _TIMEOUT = "timeout"
 _HTTP = "http_error"
 _NOT_FOUND = "not_found"
 _VALIDATION = "validation"
+_CONFLICT = "conflict"
 
 
 def lookup_incidents(
@@ -33,6 +34,11 @@ def lookup_incidents(
     ticket_id: str | None = None,
     status: str | None = None,
     category: str | None = None,
+    date: str | None = None,
+    location_id: str | None = None,
+    description: str | None = None,
+    reporter_id: str | None = None,
+    customer_id: str | None = None,
 ) -> dict[str, Any]:
     """Call the incident tool and return the shape the graph already stores."""
     called = call_incident_tool(
@@ -40,6 +46,11 @@ def lookup_incidents(
         ticket_id=ticket_id,
         status=status,
         category=category,
+        date=date,
+        location_id=location_id,
+        description=description,
+        reporter_id=reporter_id,
+        customer_id=customer_id,
     )
     return _as_lookup(called)
 
@@ -50,6 +61,11 @@ def call_incident_tool(
     ticket_id: str | None = None,
     status: str | None = None,
     category: str | None = None,
+    date: str | None = None,
+    location_id: str | None = None,
+    description: str | None = None,
+    reporter_id: str | None = None,
+    customer_id: str | None = None,
 ) -> dict[str, Any]:
     """Open an MCP session, load tools, optionally call one, then disconnect."""
     return asyncio.run(
@@ -58,6 +74,11 @@ def call_incident_tool(
             ticket_id=ticket_id,
             status=status,
             category=category,
+            date=date,
+            location_id=location_id,
+            description=description,
+            reporter_id=reporter_id,
+            customer_id=customer_id,
         )
     )
 
@@ -68,6 +89,11 @@ async def _call(
     ticket_id: str | None,
     status: str | None,
     category: str | None,
+    date: str | None,
+    location_id: str | None,
+    description: str | None,
+    reporter_id: str | None,
+    customer_id: str | None,
 ) -> dict[str, Any]:
     url = os.environ.get("MCP_SERVER_URL", "").strip()
     if not url:
@@ -103,6 +129,11 @@ async def _call(
                 ticket_id=ticket_id,
                 status=status,
                 category=category,
+                date=date,
+                location_id=location_id,
+                description=description,
+                reporter_id=reporter_id,
+                customer_id=customer_id,
             )
             raw = await match.ainvoke(arguments)
     except Exception as exc:
@@ -116,14 +147,25 @@ def _arguments(
     ticket_id: str | None,
     status: str | None,
     category: str | None,
+    date: str | None,
+    location_id: str | None,
+    description: str | None,
+    reporter_id: str | None,
+    customer_id: str | None,
 ) -> dict[str, str]:
     arguments = {"action": action}
-    if ticket_id:
-        arguments["ticket_id"] = ticket_id
-    if status:
-        arguments["status"] = status
-    if category:
-        arguments["category"] = category
+    for key, value in (
+        ("ticket_id", ticket_id),
+        ("status", status),
+        ("category", category),
+        ("date", date),
+        ("location_id", location_id),
+        ("description", description),
+        ("reporter_id", reporter_id),
+        ("customer_id", customer_id),
+    ):
+        if value:
+            arguments[key] = value
     return arguments
 
 
@@ -198,6 +240,8 @@ def _as_lookup(called: dict[str, Any]) -> dict[str, Any]:
             return {"found": False, "incidents": [], "error": _TIMEOUT, "message": message}
         if payload.get("error_code") == "VALIDATION_ERROR":
             return {"found": False, "incidents": [], "error": _VALIDATION, "message": message}
+        if payload.get("error_code") == "ILLEGAL_TRANSITION":
+            return {"found": False, "incidents": [], "error": _CONFLICT, "message": message}
         return {"found": False, "incidents": [], "error": _HTTP, "message": message}
     if isinstance(payload.get("incident"), dict):
         return {

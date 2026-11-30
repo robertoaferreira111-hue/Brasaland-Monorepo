@@ -1,17 +1,13 @@
 # MCP Server acceptance readiness
 
-Status: **NOT READY — BUSINESS REQUIREMENTS BLOCKED**
+Status: **NOT READY — LIVE LOGTO AND PLAYGROUND PENDING**
 
-Assessed on 20 November 2026 from the working tree on `feat/mcp-company-tools`. This is an assessment. It does not add routes, lifecycle rules, or inventory records.
+Updated on 30 November 2026 on `feat/mcp-company-tools`. The product owner approved incident create and status change, and approved the Supplier Directory as the catalog read. Those contracts are implemented. Live Logto startup and MCP Playground evidence are not.
 
-Operational validation is also incomplete. Live OIDC and MCP Playground were not run. Automated tests passing does not close either gap. No reduced-scope approval is recorded in the assignment, `company-BRIEFING.md`, `CONTEXT.md`, or this repository.
-
-Phase 5.3 adds the procedures and the owner questions. It does not change any status below. Preparation is not execution.
-
-- Live OIDC steps: `docs/mcp/oidc-validation.md`. Status remains pending.
+- Live OIDC steps: `docs/mcp/oidc-validation.md`. The issuer is Logto. Status remains pending until a tenant host is supplied.
 - Playground steps: `docs/mcp/playground-validation.md`. Status remains pending. Evidence belongs in `docs/mcp/evidence/`, which has none.
-- Incident write questions: `docs/mcp/incident-lifecycle-decision.md`.
-- Inventory read questions: `docs/mcp/inventory-read-decision.md`.
+- Incident contract: `docs/mcp/incident-lifecycle-decision.md`. Approved and implemented.
+- Catalog contract: `docs/mcp/inventory-read-decision.md`. Approved and implemented as supplier lookups.
 
 The reference solution is an architectural comparison only. Its routes and sample payloads are not a contract for this repository.
 
@@ -19,25 +15,25 @@ The reference solution is an architectural comparison only. Its routes and sampl
 
 | Gate | Decision |
 | --- | --- |
-| Technical implementation of the existing read path, auth middleware, write rejection, and LangGraph MCP client | Ready for the behavior the current APIs support |
-| Automated regression | Ready on the runs recorded below |
-| Operational validation | Not ready. No live issuer and no public Playground URL |
-| Original assignment scope | Not complete. Create, status update, and inventory reads have no approved contract |
-| Submission | Not ready. No Playground evidence and no pull request |
-| `main` completion | Closed. The MCP work is uncommitted. A project is finished only when that work is on `main` |
+| Technical implementation of incident reads, create, status change, supplier catalog reads, write rejection, and the LangGraph MCP client | Implemented on this branch |
+| Automated regression | Incident route tests passed 12. Company-tools passed 21. Agent MCP tests are part of the same change |
+| Operational validation | Not ready. No live Logto issuer and no public Playground URL |
+| Original assignment scope | Create, status update, and catalog reads follow the 30 November 2026 product-owner approval. Catalog reads are supplier lookups, not an inventory service |
+| Submission | Not ready. No Playground evidence. The work is not on `main` |
+| `main` completion | Open. A project is finished only when this branch is on `main` |
 
 ## Requirement traceability
 
 | Requirement | Status | Evidence |
 | --- | --- | --- |
-| FastMCP server under `mcps/` | IMPLEMENTED AND TESTED | `mcps/company-tools/company_tools/server.py`. Foundation tests in `tests/test_foundation.py`. Suite: 19 passed on 20 November 2026. |
+| FastMCP server under `mcps/` | IMPLEMENTED AND TESTED | `mcps/company-tools/company_tools/server.py`. Foundation tests in `tests/test_foundation.py`. Suite: 21 passed on 30 November 2026. |
 | MCP Auth on discovery and invocation | IMPLEMENTED — EXTERNAL VALIDATION PENDING | `company_tools/auth.py` uses mcpauth resource-server mode. FastMCP `auth` is unset. Local JWKS tests in `tests/test_auth.py` cover missing, invalid, expired, valid, and insufficient-scope tokens. Startup against a reachable issuer was not demonstrated. On 20 November 2026 the process exited 2 because `MCP_AUTH_*` and the incidents settings were unset. |
 | Incident lookup and listing | IMPLEMENTED AND TESTED | `manage_incident_ticket` actions `get_status` and `list` call `GET /api/incidents/{id}` and `GET /api/incidents`. Covered by `tests/test_tools.py` and `tests/pipelines/test_agent_mcp.py`. Not demonstrated in MCP Playground. |
-| Incident creation | BLOCKED — MISSING BUSINESS CONTRACT | `services/api/app/routers/incidents.py` registers GET only. `test_openapi_lists_read_routes_only` expects POST `/api/incidents` to return 405. The tool returns `VALIDATION_ERROR` and does not send a write. |
-| Incident status update | BLOCKED — MISSING BUSINESS CONTRACT | No status-transition route or approved transition set among `OPEN`, `CLOSED`, and `DISCARDED`. The tool returns `VALIDATION_ERROR` and does not send a write. |
-| Inventory product and stock reads | BLOCKED — MISSING BUSINESS CONTRACT | `docs/telemetry/README.md` states the inventory application named in the briefing is not in this repository. `company-BRIEFING.md` does not define a product or stock API. Reads return `VALIDATION_ERROR`. Synthetic telemetry events are not an inventory service. |
+| Incident creation | IMPLEMENTED AND TESTED | `POST /api/incidents` assigns `BRS-######` and `OPEN`. The MCP `create` action sends that route when the token has `incidents.write`. Covered by `tests/test_incidents_api.py` and `tests/test_tools.py`. |
+| Incident status update | IMPLEMENTED AND TESTED | `PATCH /api/incidents/{incident_id}/status` allows only `OPEN` to `CLOSED` and `OPEN` to `DISCARDED`. Illegal transitions are 409 and MCP `ILLEGAL_TRANSITION`. |
+| Inventory product and stock reads | IMPLEMENTED AS APPROVED SUBSTITUTION | No inventory HTTP API was added. `query_inventory` `list` and `get` call `GET /suppliers` on the company API. The product owner approved this on 30 November 2026. Telemetry seed data is not read. |
 | Inventory write protection | IMPLEMENTED AND TESTED | Write actions return `INVENTORY_WRITE_FORBIDDEN` before a scope check and before any HTTP call. Covered by `tests/test_tools.py`. Not demonstrated in Playground. |
-| Distinct auth, authorization, and validation errors | IMPLEMENTED AND TESTED | `AUTH_MISSING_TOKEN`, `AUTH_INVALID_TOKEN`, `INSUFFICIENT_SCOPE`, `VALIDATION_ERROR`, and `INVENTORY_WRITE_FORBIDDEN` are separate codes in `company_tools/errors.py` and the auth tests. Local JWKS only. |
+| Distinct auth, authorization, and validation errors | IMPLEMENTED AND TESTED | `AUTH_MISSING_TOKEN`, `AUTH_INVALID_TOKEN`, `INSUFFICIENT_SCOPE`, `VALIDATION_ERROR`, `ILLEGAL_TRANSITION`, and `INVENTORY_WRITE_FORBIDDEN` are separate codes in `company_tools/errors.py`. The incidents API uses 401, 404, 409, and 422 for the matching failures. Local JWKS only. |
 | Structured invocation logging | IMPLEMENTED AND TESTED | `company_tools/logging.py` writes one JSON line per call and redacts tokens and sensitive incident fields. `test_secret_redaction` passed in the 19-test run. |
 | LangGraph uses MCP for incidents | IMPLEMENTED AND TESTED | `services/agent/nodes.py` `lookup_ticket` calls `services/agent/mcp_incidents.py`. Direct TinyDB incident reads were removed from `services/agent/tools/ticket_lookup.py`. `tests/pipelines/test_agent_mcp.py` passed inside the 40-test run. |
 | RAG and conditional routing preserved | IMPLEMENTED AND TESTED | Routing tests and `tests/pipelines/test_agent_evals.py` passed on 20 November 2026, including the grounded eval. 40 passed, 0 skipped. An earlier run the same day had skipped that eval before `.env/local` existed. |
@@ -117,30 +113,15 @@ Unblocks implementation: written answers to `docs/mcp/inventory-read-decision.md
 - Live results for a valid token and for missing, invalid, expired, and insufficient-scope tokens.
 - The public Codespaces URL actually used.
 - Playground screenshots for discovery, schemas, incident lookup, incident list, and inventory write rejection.
-- Owner approval of the incident write contract, or a written decision that those assignment items are out of scope.
-- Owner identification of the inventory read API, or a written decision that those items are out of scope.
-- An authorized commit and pull request after the above. None of that is authorized now.
+- Owner approval of the incident write contract. Recorded in `docs/mcp/incident-lifecycle-decision.md`.
+- Owner approval of the supplier-directory catalog substitution. Recorded in `docs/mcp/inventory-read-decision.md`.
 
 ## Git
 
-Reverified read-only on 20 November 2026 during Phase 5.3:
-
-- Branch `feat/mcp-company-tools`
-- `HEAD`, `main`, and `origin/main`: `f1deca8111f25793ec7eec3806b17cad329e8944`
-- `git rev-list --left-right --count origin/main...HEAD`: `0 0`
-
-Those three refs matching does not mean the MCP work is merged. `git ls-files` does not track `mcps/company-tools/company_tools/server.py` or `docs/mcp/oidc-validation.md`. The server and these documents are uncommitted working-tree files. `.env/local` remains ignored.
-
-Modified tracked files include `.env.example`, `.gitignore`, the agent incident path, `services/api/pyproject.toml`, `services/api/uv.lock`, and the agent tests that now use MCP. Untracked files include `mcps/company-tools/`, `services/agent/mcp_incidents.py`, `tests/pipelines/mcp_stack.py`, `tests/pipelines/test_agent_mcp.py`, and `docs/mcp/`.
-
-No checkout, commit, push, pull request, merge, reset, or rebase was made.
+The implementation is on `feat/mcp-company-tools`, cut from `main` at `f1deca8`. It is not on `main`. `.env` files stay untracked.
 
 ## Next phase
 
-Do not start an implementation phase yet. Phase 5.3 did not add routes, change tool schemas, or mark any requirement not applicable.
-
-1. User action: follow `docs/mcp/oidc-validation.md` and store redacted output in `docs/mcp/evidence/`.
-2. User action: authorize a Git write so a Codespace can see this working tree, then follow `docs/mcp/playground-validation.md`. A Codespace of `origin/main` does not contain the server.
-3. Project-owner action: answer `docs/mcp/incident-lifecycle-decision.md` and `docs/mcp/inventory-read-decision.md`, or explicitly defer those assignment items in writing.
-4. Implementation phase only after step 3 names the contract. That phase may add the approved routes and then point the existing MCP tools at them. It does not invent fields.
-5. Submission phase only after the user authorizes Git writes. The pull request must not claim create, status update, inventory reads, live OIDC, or Playground unless that evidence exists.
+1. Supply the Logto issuer host, audience, and a staff token. Follow `docs/mcp/oidc-validation.md` and store redacted output in `docs/mcp/evidence/`.
+2. Open a Codespace from `feat/mcp-company-tools`, not from `origin/main`, and follow `docs/mcp/playground-validation.md`.
+3. Merge to `main` only after that evidence exists. The pull request must not claim a live Logto session or Playground screenshots until those files exist.

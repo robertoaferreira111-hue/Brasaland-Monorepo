@@ -26,6 +26,7 @@ _REQUIRED = (
     "MCP_AUTH_RESOURCE",
     "MCP_AUTH_SCOPES",
     "MCP_AUTH_INCIDENTS_SCOPE",
+    "MCP_AUTH_INCIDENTS_WRITE_SCOPE",
     "MCP_AUTH_INVENTORY_SCOPE",
 )
 
@@ -43,6 +44,7 @@ class Settings:
     mcp_auth_resource: str
     mcp_auth_scopes: tuple[str, ...]
     incidents_scope: str
+    incidents_write_scope: str
     inventory_scope: str
     inventory_api_base_url: str | None
     inventory_timeout_seconds: float | None
@@ -75,13 +77,20 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     resource = _http_url(values["MCP_AUTH_RESOURCE"], "MCP_AUTH_RESOURCE", invalid)
     scopes = _scopes(values["MCP_AUTH_SCOPES"], invalid)
     incidents_scope = values["MCP_AUTH_INCIDENTS_SCOPE"]
+    incidents_write_scope = values["MCP_AUTH_INCIDENTS_WRITE_SCOPE"]
     inventory_scope = values["MCP_AUTH_INVENTORY_SCOPE"]
     if scopes and incidents_scope and incidents_scope not in scopes:
         invalid.append("MCP_AUTH_INCIDENTS_SCOPE")
+    if scopes and incidents_write_scope and incidents_write_scope not in scopes:
+        invalid.append("MCP_AUTH_INCIDENTS_WRITE_SCOPE")
     if scopes and inventory_scope and inventory_scope not in scopes:
         invalid.append("MCP_AUTH_INVENTORY_SCOPE")
     if incidents_scope and inventory_scope and incidents_scope == inventory_scope:
         invalid.append("MCP_AUTH_INVENTORY_SCOPE")
+    if incidents_scope and incidents_write_scope and incidents_scope == incidents_write_scope:
+        invalid.append("MCP_AUTH_INCIDENTS_WRITE_SCOPE")
+    if inventory_scope and incidents_write_scope and inventory_scope == incidents_write_scope:
+        invalid.append("MCP_AUTH_INCIDENTS_WRITE_SCOPE")
     inventory_url, inventory_timeout = _inventory(source, invalid)
 
     if missing or invalid:
@@ -94,6 +103,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         and resource
         and scopes
         and incidents_scope
+        and incidents_write_scope
         and inventory_scope
     )
     return Settings(
@@ -108,6 +118,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         mcp_auth_resource=resource,
         mcp_auth_scopes=scopes,
         incidents_scope=incidents_scope,
+        incidents_write_scope=incidents_write_scope,
         inventory_scope=inventory_scope,
         inventory_api_base_url=inventory_url,
         inventory_timeout_seconds=inventory_timeout,

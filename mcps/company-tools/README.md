@@ -1,6 +1,6 @@
 # Brasaland company tools
 
-MCP server for the Brasaland monorepo. It exposes the live incidents API and a read-only inventory tool. The support agent in `services/agent` is the only incident path, and it calls this server through `langchain-mcp-adapters`.
+MCP server for the Brasaland monorepo. It exposes the live incidents API and a read-only catalog tool. The catalog is the Supplier Directory, approved by the product owner because this repository has no inventory service. The support agent in `services/agent` is the only incident path, and it calls this server through `langchain-mcp-adapters`.
 
 Python 3.12. Own uv project: `pyproject.toml` and `uv.lock`. The package is `company_tools` so `logging.py` does not replace the standard library.
 
@@ -34,13 +34,14 @@ Copy `.env.example` to `.env` in this directory. `uv run company-tools` loads `.
 | `INCIDENTS_API_BASE_URL` | yes | Live incidents API origin |
 | `INCIDENTS_API_TIMEOUT_SECONDS` | yes | Positive timeout for every incidents call |
 | `INCIDENTS_API_TOKEN` | yes | Staff access token sent only to the incidents API |
-| `MCP_AUTH_ISSUER` | yes | OIDC issuer. Startup calls `fetch_server_config` |
-| `MCP_AUTH_AUDIENCE` | yes | JWT `aud` |
-| `MCP_AUTH_RESOURCE` | yes | Protected-resource identifier |
+| `MCP_AUTH_ISSUER` | yes | Logto OIDC origin, with no discovery path. Startup calls `fetch_server_config` |
+| `MCP_AUTH_AUDIENCE` | yes | JWT `aud`. Use the Logto API resource indicator |
+| `MCP_AUTH_RESOURCE` | yes | Protected-resource identifier. Use the public MCP URL, including `/mcp` |
 | `MCP_AUTH_SCOPES` | yes | Comma-separated scopes advertised in metadata |
-| `MCP_AUTH_INCIDENTS_SCOPE` | yes | Scope for `manage_incident_ticket`. Must be one of `MCP_AUTH_SCOPES` |
-| `MCP_AUTH_INVENTORY_SCOPE` | yes | Scope for `query_inventory`. Must be a different member of `MCP_AUTH_SCOPES` |
-| `INVENTORY_API_BASE_URL` | no | Stored only. This repository has no inventory HTTP route, so it is not called |
+| `MCP_AUTH_INCIDENTS_SCOPE` | yes | Read scope for `manage_incident_ticket` list and get_status. Must be one of `MCP_AUTH_SCOPES` |
+| `MCP_AUTH_INCIDENTS_WRITE_SCOPE` | yes | Write scope for create and status update. Must differ from the read scope and be one of `MCP_AUTH_SCOPES` |
+| `MCP_AUTH_INVENTORY_SCOPE` | yes | Scope for `query_inventory`. Must differ from both incident scopes |
+| `INVENTORY_API_BASE_URL` | no | Stored only. Catalog reads use `INCIDENTS_API_BASE_URL` and `GET /suppliers` |
 | `INVENTORY_API_TIMEOUT_SECONDS` | when the inventory URL is set | Positive timeout |
 
 The agent, in the API process, uses:
@@ -51,7 +52,7 @@ The agent, in the API process, uses:
 | `MCP_ACCESS_TOKEN` | OAuth access token for this MCP server. It is not `INCIDENTS_API_TOKEN` |
 | `MCP_CLIENT_TIMEOUT_SECONDS` | Client timeout. Default 15 |
 
-There is no OIDC issuer in this repository. The server does not stay up until `MCP_AUTH_ISSUER` answers discovery and publishes a JWKS URI.
+The issuer for this project is Logto. The server does not stay up until `MCP_AUTH_ISSUER` answers discovery and publishes a JWKS URI. See `docs/mcp/oidc-validation.md`.
 
 ## Authentication and scopes
 
@@ -60,7 +61,7 @@ mcpauth 0.2 runs in resource-server mode.
 - `fetch_server_config` loads the issuer at startup.
 - Protected resource metadata is public. For a resource URL with a path, the document is `/.well-known/oauth-protected-resource` plus that path.
 - `bearer_auth_middleware("jwt", resource=..., audience=...)` protects `/mcp` before discovery and invocation. It checks the issuer JWKS, expiry, audience, and the resource's authorization server.
-- `MCP_AUTH_INCIDENTS_SCOPE` is the only scope `manage_incident_ticket` accepts. `MCP_AUTH_INVENTORY_SCOPE` is the only scope `query_inventory` accepts. Discovery does not require both.
+- `list` and `get_status` require `MCP_AUTH_INCIDENTS_SCOPE`. `create` and `update` require `MCP_AUTH_INCIDENTS_WRITE_SCOPE`. `query_inventory` requires `MCP_AUTH_INVENTORY_SCOPE`. Discovery does not require every scope.
 
 `GET /health` is public. It reports `status`, `transport`, `auth` (`mcpauth`), and `resource`. `INCIDENTS_API_TOKEN` is not returned to MCP clients and is not written to invocation logs.
 
@@ -76,26 +77,34 @@ Missing or invalid configuration, or a failed issuer fetch, exits 2.
 
 ## Agent connection
 
-The graph node `lookup_ticket` is unchanged in position. Its body opens one Streamable HTTP session, loads tools with `langchain-mcp-adapters`, calls `manage_incident_ticket`, and closes the session. Set `MCP_SERVER_URL` and `MCP_ACCESS_TOKEN` on the API process. The token needs `MCP_AUTH_INCIDENTS_SCOPE`. A normal question still routes the same way: manuals, the incident tool, or both, with the tool first when both apply.
+The graph node `lookup_ticket` is unchanged in position. Its body opens one Streamable HTTP session, loads tools with `langchain-mcp-adapters`, calls `manage_incident_ticket`, and closes the session. Set `MCP_SERVER_URL` and `MCP_ACCESS_TOKEN` on the API process. A read needs `MCP_AUTH_INCIDENTS_SCOPE`. A create or status update needs `MCP_AUTH_INCIDENTS_WRITE_SCOPE`. A normal question still routes the same way: manuals, the incident tool, or both, with the tool first when both apply.
 
-`incident_action` `create` or `update` on a graph input sends that action through the same node. The HTTP route `POST /agent/query` only sends the question, so those actions are not inferred from prose.
+`incident_action` `create` or `update` on a graph input sends that action through the same node. Create also needs `incident_date`, `incident_location_id`, `incident_create_category`, `incident_description`, and `incident_reporter_id`. `incident_customer_id` is optional. The HTTP route `POST /agent/query` only sends the question, so those actions are not inferred from prose.
 
 ## Tools
 
 `manage_incident_ticket`
 
 - `action`: `list`, `get_status`, `create`, or `update`
-- `ticket_id`: `BRS-######`, required for `get_status` and `update`
-- `status`: `OPEN`, `CLOSED`, or `DISCARDED`. List filter, or the target status for `update`
-- `category`: `CUSTOMER_COMPLAINT`, `EQUIPMENT`, `SUPPLY`, `FOOD_QUALITY`, or `STAFF`. List filter
+- `ticket_id`: `BRS-######`, required for `get_status` and `update`. The server assigns it on create
+- `status`: `OPEN`, `CLOSED`, or `DISCARDED`. List filter, or the target status for `update`. Not accepted on create
+- `category`: `CUSTOMER_COMPLAINT`, `EQUIPMENT`, `SUPPLY`, `FOOD_QUALITY`, or `STAFF`. List filter, or the category sent on create
+- `date`, `location_id`, `description`, `reporter_id`: required on create
+- `customer_id`: optional on create
 
-`get_status` sends `GET /api/incidents/{ticket_id}` and returns that JSON record. `list` sends `GET /api/incidents` with the filters that match those enums. A bad id, status, or category is `VALIDATION_ERROR` and is not sent.
+`get_status` sends `GET /api/incidents/{ticket_id}`. `list` sends `GET /api/incidents`. `create` sends `POST /api/incidents` and does not send `incident_id`, `status`, or `satisfaction_score`. `update` sends `PATCH /api/incidents/{ticket_id}/status` with the target status only. A bad id, status, or category is `VALIDATION_ERROR` and is not sent. An illegal transition comes back as `ILLEGAL_TRANSITION`.
 
 `query_inventory`
 
-- `action`: `product` or `stock`. `update`, `create`, `delete`, `write`, `set`, and `adjust` are writes
-- `product_id`: required for `product` and `stock`
+The product owner approved the Supplier Directory as the catalog read. There is no inventory HTTP API, and this tool does not read telemetry seed data.
+
+- `action`: `list` or `get`. `update`, `create`, `delete`, `write`, `set`, and `adjust` are writes
+- `supplier_id`: directory id, required for `get`
+- `country`: `Colombia` or `USA`, list filter
+- `category`: a supplier category, list filter
 - `quantity` and `stock`: any value is a write
+
+`list` sends `GET /suppliers`. `get` sends `GET /suppliers/{supplier_id}`. Both use the staff token and `INCIDENTS_API_BASE_URL`.
 
 ## Error codes
 
@@ -105,8 +114,9 @@ The graph node `lookup_ticket` is unchanged in position. Its body opens one Stre
 | `AUTH_INVALID_TOKEN` | Invalid or expired token | HTTP 401. "The OAuth access token is invalid or expired." |
 | `INSUFFICIENT_SCOPE` | Token lacks the tool scope | Tool result. "The access token does not include the scope required for this operation." |
 | `INVENTORY_WRITE_FORBIDDEN` | Inventory write action or `quantity` / `stock` | Tool result. "Inventory tool is read-only. Write operations are not permitted on this MCP server." |
-| `VALIDATION_ERROR` | Bad tool input, incident create, incident update, or an inventory read | Tool result. Create: "The incidents API exposes read routes only. Create was not sent." Update: "The incidents API has no status-update route. The requested transition was not sent." Inventory read: "This repository has no inventory HTTP route." |
-| `UPSTREAM_ERROR` | Incidents timeout, connection failure, or HTTP error | Tool result. `404` is "Incident not found". `401` and `403` say the service credential was rejected and omit the token. |
+| `VALIDATION_ERROR` | Bad tool input, or a 422 from the incidents or suppliers API | Tool result. Create names the required fields. A catalog action other than `list` or `get` says `action must be list or get.` |
+| `ILLEGAL_TRANSITION` | Incidents API returned 409 | Tool result. The message names the attempted transition, for example `Illegal transition from CLOSED to OPEN.` |
+| `UPSTREAM_ERROR` | Timeout, connection failure, or another HTTP error | Tool result. Incident `404` is "Incident not found". Supplier `404` is "Supplier not found". `401` and `403` say the service credential was rejected and omit the token. |
 
 Authentication failures stay on HTTP 401. A missing scope is not an authentication failure.
 
@@ -149,15 +159,13 @@ When a Codespace is available:
 3. Forward the MCP port with public visibility.
 4. In MCP Playground, use `https://<codespace>-<port>.app.github.dev/mcp`. Do not use localhost.
 5. Present a bearer token whose `aud` is `MCP_AUTH_AUDIENCE` and whose scope includes the tool you call.
-6. List tools, then call `get_status`, `create`, `update`, `product` or `stock`, and an inventory `update`.
+6. List tools, then call `get_status`, `create`, `update`, a supplier `list` or `get`, and an inventory `update`.
 
-`create`, `update`, and inventory reads return the errors in the table above. They do not store a ticket or a stock row.
+`create` stores an OPEN incident. `update` applies a legal transition. Supplier `list` and `get` return directory rows. An inventory `update` returns `INVENTORY_WRITE_FORBIDDEN`.
 
 ## Known limitations
 
-- The incidents API registers GET only. Create and update are rejected before any HTTP write. Lifecycle transitions stay with that API, which does not expose a status route.
-- This repository has no inventory HTTP API. Product and stock lookups return `VALIDATION_ERROR`. Writes return `INVENTORY_WRITE_FORBIDDEN`.
-- No OIDC issuer is configured in the repo. Startup exits 2 until `MCP_AUTH_ISSUER` and the other required settings are present and the issuer is reachable.
+- Catalog reads are supplier lookups. The product owner approved that substitution on 30 November 2026 because there is no inventory service. Writes still return `INVENTORY_WRITE_FORBIDDEN`.
+- Logto is the named issuer. `MCP_AUTH_ISSUER`, `MCP_AUTH_AUDIENCE`, `MCP_AUTH_RESOURCE`, and `INCIDENTS_API_TOKEN` stay empty until a tenant and a staff token are supplied. Startup exits 2 until the issuer is reachable.
 - MCP Playground evidence is not collected. Localhost is not a substitute.
-- Acceptance status is in `docs/mcp/acceptance-readiness.md`. It remains not ready. Live OIDC steps are in `docs/mcp/oidc-validation.md`. Playground steps are in `docs/mcp/playground-validation.md`. Neither has been executed. Owner questions are in `docs/mcp/incident-lifecycle-decision.md` and `docs/mcp/inventory-read-decision.md`. No write route or inventory read was added.
-- On 20 November 2026, `REDIS_URL=redis://127.0.0.1:6379/0 uv run pytest` from `services/api` passed 169 tests, with 6 warnings and no skips. The company-tools suite passed 19. The agent, routing, and RAG command passed 40, with no skips. Those runs do not prove live OIDC or Playground.
+- Acceptance status is in `docs/mcp/acceptance-readiness.md`. Live OIDC and Playground remain pending. The approved contracts are in `docs/mcp/incident-lifecycle-decision.md` and `docs/mcp/inventory-read-decision.md`.

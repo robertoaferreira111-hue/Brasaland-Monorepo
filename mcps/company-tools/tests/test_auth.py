@@ -28,8 +28,9 @@ ENV = {
     "MCP_AUTH_ISSUER": "https://issuer.test",
     "MCP_AUTH_AUDIENCE": "https://mcp.test/mcp",
     "MCP_AUTH_RESOURCE": "https://mcp.test/mcp",
-    "MCP_AUTH_SCOPES": "incidents.read,inventory.read",
+    "MCP_AUTH_SCOPES": "incidents.read,incidents.write,inventory.read",
     "MCP_AUTH_INCIDENTS_SCOPE": "incidents.read",
+    "MCP_AUTH_INCIDENTS_WRITE_SCOPE": "incidents.write",
     "MCP_AUTH_INVENTORY_SCOPE": "inventory.read",
 }
 ISSUER = "https://issuer.test"
@@ -168,11 +169,18 @@ def test_valid_token_is_accepted_and_missing_scope_is_authorization(
 ) -> None:
     app = create_app(load_settings(ENV), _auth_server(signing_key["jwks"]))
     allowed = _token(signing_key["key"], "incidents.read")
+    writer = _token(signing_key["key"], "incidents.write")
     inventory_only = _token(signing_key["key"], "inventory.read")
     with TestClient(app) as client:
         with caplog.at_level("INFO", logger=INVOCATION_LOGGER):
             listed = _post(client, "tools/list", token=allowed)
             accepted = _post(
+                client,
+                "tools/call",
+                token=writer,
+                arguments={"action": "create"},
+            )
+            read_only_write = _post(
                 client,
                 "tools/call",
                 token=allowed,
@@ -190,12 +198,15 @@ def test_valid_token_is_accepted_and_missing_scope_is_authorization(
     assert accepted.status_code == 200
     assert "VALIDATION_ERROR" in accepted.text
     assert "AUTH_INVALID_TOKEN" not in accepted.text
+    assert read_only_write.status_code == 200
+    assert "INSUFFICIENT_SCOPE" in read_only_write.text
     assert denied.status_code == 200
     assert "INSUFFICIENT_SCOPE" in denied.text
     assert "AUTH_MISSING_TOKEN" not in denied.text
     logged = "\n".join(record.getMessage() for record in caplog.records)
     assert "staff-token" not in logged
     assert allowed not in logged
+    assert writer not in logged
     assert inventory_only not in logged
     assert "VALIDATION_ERROR" in logged
     assert "INSUFFICIENT_SCOPE" in logged

@@ -30,9 +30,10 @@ def create_mcp() -> FastMCP:
     return FastMCP(
         name=SERVER_NAME,
         instructions=(
-            "Company tools for incident reads and read-only inventory. "
-            "Incident create and update are rejected because the incidents API is GET only. "
-            "Inventory writes are rejected. Discovery and calls require an OAuth bearer token."
+            "Company tools for incidents and the supplier catalog. "
+            "Incident reads, creates, and status changes call the live incidents API. "
+            "Catalog reads call the Supplier Directory. Catalog writes are rejected. "
+            "Discovery and calls require an OAuth bearer token."
         ),
         auth=None,
     )

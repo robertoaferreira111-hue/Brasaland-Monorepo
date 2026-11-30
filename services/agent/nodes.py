@@ -109,13 +109,24 @@ def lookup_ticket_node(state: AgentState) -> dict:
     incident_id = state.get("incident_id")
     action = state.get("incident_action") or ("get_status" if incident_id else "list")
     status = state.get("incident_status")
+    category = state.get("incident_category")
+    ticket_id = incident_id
     if action == "update":
         status = state.get("incident_target_status", status)
+    if action == "create":
+        ticket_id = None
+        status = None
+        category = state.get("incident_create_category")
     result = lookup_incidents(
         action=str(action),
-        ticket_id=incident_id,
+        ticket_id=ticket_id,
         status=status,
-        category=state.get("incident_category"),
+        category=category,
+        date=state.get("incident_date"),
+        location_id=state.get("incident_location_id"),
+        description=state.get("incident_description"),
+        reporter_id=state.get("incident_reporter_id"),
+        customer_id=state.get("incident_customer_id"),
     )
     outcome = "success" if result["found"] else (result["error"] or "http_error")
     return {
@@ -258,7 +269,15 @@ def _tool_outcome(state: AgentState) -> str:
     if last.get("found") is True:
         return "success"
     error = last.get("error")
-    if error in {"timeout", "not_found", "http_error", "auth_error", "unavailable", "validation"}:
+    if error in {
+        "timeout",
+        "not_found",
+        "http_error",
+        "auth_error",
+        "unavailable",
+        "validation",
+        "conflict",
+    }:
         return str(error)
     return "http_error"
 
@@ -271,7 +290,7 @@ def _failure_text(state: AgentState) -> str:
         return _AUTH_ERROR
     if outcome == "unavailable":
         return _UNAVAILABLE
-    if outcome == "validation":
+    if outcome in {"validation", "conflict"}:
         results = state.get("tool_results") or []
         message = results[-1].get("message") if results else None
         if message:

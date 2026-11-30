@@ -19,10 +19,14 @@ from services.agent.mcp_incidents import call_incident_tool  # noqa: E402
 from services.agent.tracing import invoke_config, read_trace  # noqa: E402
 
 _TICKET = "What's the status of BRS-000012?"
-_CREATE = "The incidents API exposes read routes only. Create was not sent."
-_UPDATE = (
-    "The incidents API has no status-update route. The requested transition was not sent."
-)
+_CREATE = {
+    "incident_action": "create",
+    "incident_date": "2026-11-30",
+    "incident_location_id": "FLA-03",
+    "incident_create_category": "EQUIPMENT",
+    "incident_description": "Oven thermostat failed during service",
+    "incident_reporter_id": "MGR-02",
+}
 _AUTH = (
     "I couldn't confirm that incident right now. "
     "The MCP server rejected the access token."
@@ -65,22 +69,32 @@ def test_ticket_lookup_through_the_agent(live_mcp) -> None:
 
 def test_ticket_creation_through_the_agent(live_mcp) -> None:
     del live_mcp
-    trace = _run(_TICKET, incident_action="create")
-    assert trace["tool_outcome"] == "validation"
-    assert trace["answer"] == _CREATE
-    assert "status: OPEN" not in trace["answer"]
+    trace = _run("List the incidents", **_CREATE)
+    assert trace["tool_outcome"] == "success"
+    assert "status: OPEN" in trace["answer"]
+    assert "category: EQUIPMENT" in trace["answer"]
+    assert "BRS-" in trace["answer"]
 
 
 def test_ticket_status_update_through_the_agent(live_mcp) -> None:
     del live_mcp
+    created = call_incident_tool(
+        action="create",
+        date="2026-11-30",
+        location_id="FLA-03",
+        category="STAFF",
+        description="Shift report was not filed",
+        reporter_id="MGR-03",
+    )
+    incident = created["payload"]["incident"]
     trace = _run(
-        _TICKET,
+        f"What's the status of {incident['incident_id']}?",
         incident_action="update",
         incident_target_status="CLOSED",
     )
-    assert trace["tool_outcome"] == "validation"
-    assert trace["answer"] == _UPDATE
-    assert "status: CLOSED" not in trace["answer"]
+    assert trace["tool_outcome"] == "success"
+    assert f"Incident {incident['incident_id']}:" in trace["answer"]
+    assert "status: CLOSED" in trace["answer"]
 
 
 def test_authentication_failure(live_mcp, monkeypatch: pytest.MonkeyPatch) -> None:
