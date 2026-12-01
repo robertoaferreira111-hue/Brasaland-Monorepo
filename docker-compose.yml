@@ -27,6 +27,7 @@ services:
       - api-venv:/app/.venv
       - ./services/reporting:/opt/brasaland/services/reporting
       - ./services/telemetry:/opt/brasaland/services/telemetry
+      - ./services/agent:/opt/brasaland/services/agent
       - ./data/pipelines:/opt/brasaland/data/pipelines
       - ./data/process:/opt/brasaland/data/process
       - ./data/raw:/opt/brasaland/data/raw
