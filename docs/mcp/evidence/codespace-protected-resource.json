@@ -1,0 +1,16 @@
+{
+  "http_status": 200,
+  "public_host": "https://bug-free-enigma-vpjpr96vv47295q-8080.app.github.dev",
+  "body": {
+    "resource": "https://bug-free-enigma-vpjpr96vv47295q-8080.app.github.dev/mcp",
+    "scopes_supported": [
+      "incidents.read",
+      "incidents.write",
+      "inventory.read"
+    ],
+    "resource_name": "Brasaland company tools",
+    "authorization_servers": [
+      "https://45kwe2.logto.app/oidc"
+    ]
+  }
+}

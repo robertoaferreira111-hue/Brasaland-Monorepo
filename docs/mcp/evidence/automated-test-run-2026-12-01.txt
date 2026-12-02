@@ -1,0 +1,5 @@
+Automated regression (local machine, 2026-12-01)
+
+services/api: REDIS_URL=redis://127.0.0.1:6379/0 uv run pytest tests/test_incidents_api.py — 12 passed
+mcps/company-tools: uv run pytest — 21 passed
+tests/pipelines/test_agent_mcp.py (via services/api venv) — 6 passed

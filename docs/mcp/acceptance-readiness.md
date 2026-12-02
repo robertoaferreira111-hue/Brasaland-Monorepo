@@ -1,6 +1,8 @@
 # MCP Server acceptance readiness
 
-Status: **NOT READY — LIVE LOGTO AND PLAYGROUND PENDING**
+Status: **NOT READY — PLAYGROUND SCREENSHOTS AND AUTHENTICATED LIVE CALLS PENDING**
+
+Public Codespace MCP is up at `https://bug-free-enigma-vpjpr96vv47295q-8080.app.github.dev/mcp` (see `docs/mcp/evidence/`). Redacted issuer and unauthenticated checks are on the branch. Playground PNGs and Logto-authenticated live calls are not complete until `~/brasaland-mcp-token.txt` exists and `scripts/mcp_live_evidence.py` reports `status: ok`.
 
 Updated on 30 November 2026 on `feat/mcp-company-tools`. The product owner approved incident create and status change, and approved the Supplier Directory as the catalog read. Those contracts are implemented. Live Logto startup and MCP Playground evidence are not.
 

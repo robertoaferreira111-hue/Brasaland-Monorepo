@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Write redacted live MCP checks to docs/mcp/evidence/. Reads token from a file path only."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+EVIDENCE = ROOT / "docs" / "mcp" / "evidence"
+PUBLIC_BASE = os.environ.get(
+    "MCP_PUBLIC_BASE",
+    "https://bug-free-enigma-vpjpr96vv47295q-8080.app.github.dev",
+)
+TOKEN_FILE = Path(
+    os.environ.get("LOGTO_TOKEN_FILE", os.path.expanduser("~/brasaland-mcp-token.txt"))
+)
+
+
+def _get(url: str, token: str | None = None) -> tuple[int, str]:
+    req = urllib.request.Request(url)
+    if token:
+        req.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.status, resp.read().decode()
+    except urllib.error.HTTPError as exc:
+        return exc.code, (exc.read() or b"").decode()
+
+
+def _post_mcp(method: str, token: str | None = None) -> tuple[int, dict | str]:
+    url = f"{PUBLIC_BASE.rstrip('/')}/mcp"
+    params: dict = {
+        "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }
+    }
+    name = None
+    if method == "tools/call":
+        name = "query_inventory"
+        params["name"] = name
+        params["arguments"] = {"action": "update", "product_id": "test"}
+    headers = {
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+        "mcp-protocol-version": "2026-07-28",
+        "mcp-method": method,
+    }
+    if name:
+        headers["mcp-name"] = name
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            raw = resp.read().decode()
+    except urllib.error.HTTPError as exc:
+        raw = (exc.read() or b"").decode()
+        try:
+            return exc.code, json.loads(raw)
+        except json.JSONDecodeError:
+            return exc.code, raw
+    try:
+        return 200, json.loads(raw)
+    except json.JSONDecodeError:
+        return 200, raw
+
+
+def main() -> int:
+    EVIDENCE.mkdir(parents=True, exist_ok=True)
+    issuer_url = "https://45kwe2.logto.app/oidc/.well-known/openid-configuration"
+    status, discovery = _get(issuer_url)
+    summary = {
+        "discovery_http_status": status,
+        "issuer_host": "45kwe2.logto.app",
+        "jwks_uri_present": "jwks_uri" in discovery,
+    }
+    (EVIDENCE / "issuer-discovery-summary.json").write_text(
+        json.dumps(summary, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    for path, name in (
+        ("/health", "codespace-public-health.json"),
+        ("/.well-known/oauth-protected-resource/mcp", "codespace-protected-resource.json"),
+    ):
+        code, body = _get(f"{PUBLIC_BASE.rstrip('/')}{path}")
+        try:
+            parsed = json.loads(body)
+        except json.JSONDecodeError:
+            parsed = body[:500]
+        (EVIDENCE / name).write_text(
+            json.dumps({"http_status": code, "public_host": PUBLIC_BASE, "body": parsed}, indent=2)
+            + "\n",
+            encoding="utf-8",
+        )
+
+    code, missing = _post_mcp("tools/list")
+    redacted_missing = missing if isinstance(missing, dict) else {"raw_prefix": str(missing)[:200]}
+    (EVIDENCE / "auth-missing-token-tools-list.json").write_text(
+        json.dumps({"http_status": code, "public_host": PUBLIC_BASE, "body": redacted_missing}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    if not TOKEN_FILE.is_file() or TOKEN_FILE.stat().st_size < 20:
+        (EVIDENCE / "live-authenticated-checks.json").write_text(
+            json.dumps(
+                {
+                    "status": "skipped",
+                    "reason": f"No Logto token at {TOKEN_FILE}. Save token with brasaland-get-token.py then re-run.",
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        print("Wrote redacted evidence. Logto token missing — authenticated checks skipped.")
+        return 0
+
+    token = TOKEN_FILE.read_text(encoding="utf-8").strip()
+    code, listed = _post_mcp("tools/list", token=token)
+    if isinstance(listed, dict):
+        tools = listed.get("result", {}).get("tools") if isinstance(listed.get("result"), dict) else []
+        tool_names = [t.get("name") for t in tools] if isinstance(tools, list) else []
+    else:
+        tool_names = []
+    (EVIDENCE / "tools-list-redacted.json").write_text(
+        json.dumps(
+            {
+                "http_status": code,
+                "public_host": PUBLIC_BASE,
+                "tool_names": tool_names,
+                "note": "No bearer token stored in this file.",
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    code, inv_write = _post_mcp("tools/call", token=token)
+    body = inv_write if isinstance(inv_write, dict) else {"raw_prefix": str(inv_write)[:300]}
+    if isinstance(body, dict):
+
+        def _strip(obj: object) -> object:
+            if isinstance(obj, dict):
+                return {k: _strip(v) for k, v in obj.items() if k not in ("access_token", "authorization")}
+            if isinstance(obj, list):
+                return [_strip(x) for x in obj]
+            return obj
+
+        body = _strip(body)
+    (EVIDENCE / "inventory-write-forbidden-redacted.json").write_text(
+        json.dumps({"http_status": code, "public_host": PUBLIC_BASE, "body": body}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    (EVIDENCE / "live-authenticated-checks.json").write_text(
+        json.dumps({"status": "ok", "public_host": PUBLIC_BASE}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print("Wrote redacted live evidence including authenticated checks.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

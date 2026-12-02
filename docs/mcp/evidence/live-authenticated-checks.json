@@ -1,0 +1,4 @@
+{
+  "status": "skipped",
+  "reason": "No Logto token at /Users/robertoferreira/brasaland-mcp-token.txt. Save token with brasaland-get-token.py then re-run."
+}
