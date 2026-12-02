@@ -1,0 +1,6 @@
+Public MCP endpoint used for live checks (Codespace feat/mcp-company-tools):
+
+https://bug-free-enigma-vpjpr96vv47295q-8080.app.github.dev/mcp
+
+Codespace name: bug-free-enigma-vpjpr96vv47295q
+Port 8080 forwarded (public). MCP_AUTH_RESOURCE matches this URL.

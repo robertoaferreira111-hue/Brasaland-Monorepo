@@ -1,4 +1,4 @@
-"""Read-only incident routes. Writes are not registered."""
+"""Incident routes. Reads, create, and the status transition."""
 
 from __future__ import annotations
 
@@ -15,12 +15,17 @@ from app.errors import (
     STORAGE_UNAVAILABLE,
     STORED_INCIDENT_INVALID,
     DataIntegrityError,
+    IllegalTransition,
     StorageError,
 )
 from app.incidents import (
     IncidentCategory,
+    IncidentCreate,
     IncidentRecord,
     IncidentStatus,
+    IncidentStatusUpdate,
+    change_incident_status,
+    create_incident,
     get_incident,
     list_incidents,
 )
@@ -84,6 +89,43 @@ def read_incident_record(
 ) -> IncidentRecord:
     try:
         record = get_incident(table, incident_id)
+    except StorageError as exc:
+        raise _storage_unavailable() from exc
+    except DataIntegrityError as exc:
+        logger.warning("Stored incident %s failed validation", incident_id)
+        raise _stored_invalid() from exc
+    if record is None:
+        raise _missing()
+    return record
+
+
+@router.post("", status_code=status.HTTP_201_CREATED, response_model=IncidentRecord)
+def create_incident_record(
+    payload: IncidentCreate,
+    table: Annotated[Table, Depends(incidents_dependency)],
+) -> IncidentRecord:
+    try:
+        return create_incident(table, payload)
+    except StorageError as exc:
+        raise _storage_unavailable() from exc
+    except DataIntegrityError as exc:
+        logger.warning("Stored incident create failed validation")
+        raise _stored_invalid() from exc
+
+
+@router.patch("/{incident_id}/status", response_model=IncidentRecord)
+def update_incident_status(
+    incident_id: str,
+    payload: IncidentStatusUpdate,
+    table: Annotated[Table, Depends(incidents_dependency)],
+) -> IncidentRecord:
+    try:
+        record = change_incident_status(table, incident_id, payload.status)
+    except IllegalTransition as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
     except StorageError as exc:
         raise _storage_unavailable() from exc
     except DataIntegrityError as exc:
