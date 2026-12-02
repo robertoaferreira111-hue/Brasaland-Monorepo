@@ -3,12 +3,19 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
+
+LOGTO_TOKEN_URL = "https://45kwe2.logto.app/oidc/token"
+LOGTO_RESOURCE = "https://mcp.test/mcp"
+LOGTO_SCOPE = "incidents.read incidents.write inventory.read"
+CREDS_FILE = Path(os.environ.get("LOGTO_CREDS_FILE", os.path.expanduser("~/.brasaland-logto.env")))
 
 ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE = ROOT / "docs" / "mcp" / "evidence"
@@ -72,8 +79,64 @@ def _post_mcp(method: str, token: str | None = None) -> tuple[int, dict | str]:
         return 200, raw
 
 
+def _load_env_file(path: Path) -> dict[str, str]:
+    if not path.is_file():
+        return {}
+    values: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        values[key.strip()] = value.strip()
+    return values
+
+
+def _fetch_logto_token(app_id: str, secret: str) -> tuple[bool, str]:
+    body = urllib.parse.urlencode(
+        {
+            "grant_type": "client_credentials",
+            "resource": LOGTO_RESOURCE,
+            "scope": LOGTO_SCOPE,
+        }
+    ).encode()
+    req = urllib.request.Request(LOGTO_TOKEN_URL, data=body)
+    credentials = base64.b64encode(f"{app_id}:{secret}".encode()).decode()
+    req.add_header("Authorization", "Basic " + credentials)
+    req.add_header("Content-Type", "application/x-www-form-urlencoded")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode())
+    except urllib.error.HTTPError as exc:
+        data = json.loads(exc.read() or b"{}")
+        return False, json.dumps({k: v for k, v in data.items() if k != "access_token"})
+    token = data.get("access_token")
+    if not token:
+        return False, json.dumps({k: v for k, v in data.items() if k != "access_token"})
+    TOKEN_FILE.write_text(token, encoding="utf-8")
+    TOKEN_FILE.chmod(0o600)
+    return True, "token saved"
+
+
+def _maybe_fetch_token() -> None:
+    if TOKEN_FILE.is_file() and TOKEN_FILE.stat().st_size >= 20:
+        return
+    creds = _load_env_file(CREDS_FILE)
+    app_id = creds.get("LOGTO_APP_ID") or os.environ.get("LOGTO_APP_ID", "")
+    secret = creds.get("LOGTO_APP_SECRET") or os.environ.get("LOGTO_APP_SECRET", "")
+    if not app_id or not secret:
+        return
+    ok, detail = _fetch_logto_token(app_id, secret)
+    EVIDENCE.mkdir(parents=True, exist_ok=True)
+    (EVIDENCE / "logto-token-fetch.json").write_text(
+        json.dumps({"ok": ok, "detail": detail if not ok else "token saved"}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
 def main() -> int:
     EVIDENCE.mkdir(parents=True, exist_ok=True)
+    _maybe_fetch_token()
     issuer_url = "https://45kwe2.logto.app/oidc/.well-known/openid-configuration"
     status, discovery = _get(issuer_url)
     summary = {

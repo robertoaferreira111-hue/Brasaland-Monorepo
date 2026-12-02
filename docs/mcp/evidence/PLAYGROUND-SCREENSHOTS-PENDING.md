@@ -1,6 +1,8 @@
 # Playground screenshots still required
 
-Automated evidence in this folder covers public Codespace `/health`, protected-resource metadata, Logto discovery, and unauthenticated `tools/list` (`AUTH_MISSING_TOKEN`).
+Partial screenshots are in this folder (`playground-00-public-url.png`, `codespace-public-health.png`). Playground shows **Failed to connect — requires authentication** until a Logto bearer is supplied. Full tool-discovery screenshots still require a valid token (see `logto-token-blocker.md`).
+
+Automated evidence also covers protected-resource metadata, Logto discovery, and unauthenticated `tools/list` (`AUTH_MISSING_TOKEN`).
 
 The instructor checklist still needs MCP Playground screenshots that show the public host and successful tool calls.
 
