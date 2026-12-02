@@ -114,11 +114,24 @@ def _resolve_logto_creds() -> tuple[dict[str, str], Path | None]:
         if path is None or not path.is_file():
             continue
         values = _load_env_file(path)
-        for key in ("LOGTO_APP_ID", "LOGTO_APP_SECRET"):
+        for key in ("LOGTO_APP_ID", "LOGTO_APP_SECRET", "LOGTO_ACCESS_TOKEN"):
             if values.get(key) and not merged.get(key):
                 merged[key] = values[key]
                 source = path
     return merged, source
+
+
+def _import_manual_access_token() -> bool:
+    """Use LOGTO_ACCESS_TOKEN from .env/logto when M2M fetch fails (Playground JWT)."""
+    if TOKEN_FILE.is_file() and TOKEN_FILE.stat().st_size >= 20:
+        return True
+    creds, _ = _resolve_logto_creds()
+    manual = (creds.get("LOGTO_ACCESS_TOKEN") or os.environ.get("LOGTO_ACCESS_TOKEN", "")).strip()
+    if len(manual) < 20:
+        return False
+    TOKEN_FILE.write_text(manual, encoding="utf-8")
+    TOKEN_FILE.chmod(0o600)
+    return True
 
 
 def _fetch_logto_token(app_id: str, secret: str) -> tuple[bool, str]:
@@ -173,6 +186,7 @@ def _maybe_fetch_token() -> None:
 
 def main() -> int:
     EVIDENCE.mkdir(parents=True, exist_ok=True)
+    _import_manual_access_token()
     _maybe_fetch_token()
     issuer_url = "https://45kwe2.logto.app/oidc/.well-known/openid-configuration"
     status, discovery = _get(issuer_url)
@@ -213,7 +227,10 @@ def main() -> int:
             json.dumps(
                 {
                     "status": "skipped",
-                    "reason": f"No Logto token at {TOKEN_FILE}. Save token with brasaland-get-token.py then re-run.",
+                    "reason": (
+                        f"No access token at {TOKEN_FILE}. Fix .env/logto (APP_ID + SECRET for auto-fetch) "
+                        "or set LOGTO_ACCESS_TOKEN to a JWT from Logto Console, then re-run."
+                    ),
                 },
                 indent=2,
             )
