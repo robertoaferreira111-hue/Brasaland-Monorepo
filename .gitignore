@@ -4,6 +4,7 @@ dist/
 .next/
 .env
 .env/local
+.env/logto
 .env.local
 .env*.local
 __pycache__/

@@ -8,8 +8,10 @@ The instructor checklist still needs MCP Playground screenshots that show the pu
 
 ## One-time token file (local, never commit)
 
+Fill `Brasaland-Monorepo/.env/logto` (`LOGTO_APP_ID`, `LOGTO_APP_SECRET`), then:
+
 ```bash
-python3 ~/brasaland-get-token.py
+python3 scripts/mcp_live_evidence.py
 # writes ~/brasaland-mcp-token.txt
 ```
 

@@ -15,9 +15,15 @@ from pathlib import Path
 LOGTO_TOKEN_URL = "https://45kwe2.logto.app/oidc/token"
 LOGTO_RESOURCE = "https://mcp.test/mcp"
 LOGTO_SCOPE = "incidents.read incidents.write inventory.read"
-CREDS_FILE = Path(os.environ.get("LOGTO_CREDS_FILE", os.path.expanduser("~/.brasaland-logto.env")))
 
 ROOT = Path(__file__).resolve().parents[1]
+
+CREDS_CANDIDATES = (
+    lambda: Path(os.environ["LOGTO_CREDS_FILE"]) if os.environ.get("LOGTO_CREDS_FILE") else None,
+    lambda: ROOT / ".env" / "logto",
+    lambda: Path.home() / ".brasaland-logto.env",
+    lambda: ROOT / ".env" / "local",
+)
 EVIDENCE = ROOT / "docs" / "mcp" / "evidence"
 PUBLIC_BASE = os.environ.get(
     "MCP_PUBLIC_BASE",
@@ -92,6 +98,29 @@ def _load_env_file(path: Path) -> dict[str, str]:
     return values
 
 
+def _resolve_logto_creds() -> tuple[dict[str, str], Path | None]:
+    """First file that defines LOGTO_APP_ID and LOGTO_APP_SECRET wins."""
+    for factory in CREDS_CANDIDATES:
+        path = factory()
+        if path is None or not path.is_file():
+            continue
+        values = _load_env_file(path)
+        if values.get("LOGTO_APP_ID") and values.get("LOGTO_APP_SECRET"):
+            return values, path
+    merged: dict[str, str] = {}
+    source: Path | None = None
+    for factory in CREDS_CANDIDATES:
+        path = factory()
+        if path is None or not path.is_file():
+            continue
+        values = _load_env_file(path)
+        for key in ("LOGTO_APP_ID", "LOGTO_APP_SECRET"):
+            if values.get(key) and not merged.get(key):
+                merged[key] = values[key]
+                source = path
+    return merged, source
+
+
 def _fetch_logto_token(app_id: str, secret: str) -> tuple[bool, str]:
     body = urllib.parse.urlencode(
         {
@@ -121,7 +150,7 @@ def _fetch_logto_token(app_id: str, secret: str) -> tuple[bool, str]:
 def _maybe_fetch_token() -> None:
     if TOKEN_FILE.is_file() and TOKEN_FILE.stat().st_size >= 20:
         return
-    creds = _load_env_file(CREDS_FILE)
+    creds, source = _resolve_logto_creds()
     app_id = creds.get("LOGTO_APP_ID") or os.environ.get("LOGTO_APP_ID", "")
     secret = creds.get("LOGTO_APP_SECRET") or os.environ.get("LOGTO_APP_SECRET", "")
     if not app_id or not secret:
@@ -129,7 +158,15 @@ def _maybe_fetch_token() -> None:
     ok, detail = _fetch_logto_token(app_id, secret)
     EVIDENCE.mkdir(parents=True, exist_ok=True)
     (EVIDENCE / "logto-token-fetch.json").write_text(
-        json.dumps({"ok": ok, "detail": detail if not ok else "token saved"}, indent=2) + "\n",
+        json.dumps(
+            {
+                "ok": ok,
+                "creds_source": str(source) if source else None,
+                "detail": detail if not ok else "token saved",
+            },
+            indent=2,
+        )
+        + "\n",
         encoding="utf-8",
     )
 
