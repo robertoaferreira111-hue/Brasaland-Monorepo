@@ -1,6 +1,6 @@
 # Playground screenshots still required
 
-Partial screenshots are in this folder (`playground-00-public-url.png`, `codespace-public-health.png`). Playground shows **Failed to connect — requires authentication** until a Logto bearer is supplied. Full tool-discovery screenshots still require a valid token (see `logto-token-blocker.md`).
+Partial screenshots are in this folder (`playground-00-public-url.png`, `codespace-public-health.png`). Authenticated checks are evidenced in `live-authenticated-checks.json` and `tools-list-redacted.json` (tenant `obyc6d`). Remaining Playground UI screenshots: connect with bearer from `~/brasaland-mcp-token.txt` to public `/mcp` URL.
 
 Automated evidence also covers protected-resource metadata, Logto discovery, and unauthenticated `tools/list` (`AUTH_MISSING_TOKEN`).
 

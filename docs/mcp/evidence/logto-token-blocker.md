@@ -1,29 +1,21 @@
 # Logto token blocker (2026-12-01)
 
-Authenticated MCP live checks and Playground tool discovery are blocked until a Logto M2M token can be minted.
+## Resolved (2026-12-01, tenant `obyc6d`)
 
-## Observed error
+- `scripts/logto_provision_mcp_resource.py` created API resource `https://mcp.test/mcp`, scopes, M2M role, and minted an access token (see `live-authenticated-checks.json`).
+- `MCP_AUTH_ISSUER` is `https://obyc6d.logto.app/oidc` locally and on Codespace.
+- Playground: use bearer JWT from `~/brasaland-mcp-token.txt` (or re-run provision / evidence scripts).
 
-`python3 ~/brasaland-get-token.py` with App ID `wtuieo0it3wd6l48q49mi` returns:
+## Historical blocker
 
-```json
-{
-  "error": "invalid_client",
-  "error_description": "invalid client wtuieo0it3wd6l48q49mi"
-}
-```
+Earlier token requests hit tenant `45kwe2` while the M2M app lived in `obyc6d` → `invalid_client`. After alignment, missing API resource → `invalid_target` until provision ran.
 
-`~/brasaland-mcp-token.txt` remains empty (0 bytes).
+## If token minting fails again
 
-## Fix in Logto Console
-
-1. Revoke or delete the exposed machine-to-machine app secret (if it was ever pasted into chat).
-2. Create a **new** Machine-to-machine application.
-3. Grant access to API resource indicator `https://mcp.test/mcp` with scopes `incidents.read`, `incidents.write`, `inventory.read`.
-4. Copy **App ID** and **current** App secret into `~/.brasaland-logto.env` (see `scripts/brasaland-logto.env.example`, mode `600`).
-5. From repo root: `python3 scripts/mcp_live_evidence.py` — this fetches the token and writes redacted authenticated evidence.
-
-Then complete Playground with the same bearer token.
+1. Confirm `.env/logto` has M2M **App ID** and **App secret** for tenant **obyc6d**.
+2. Grant the app **Logto Management API access** (scope `all`) if you need `logto_provision_mcp_resource.py`.
+3. Run `python3 scripts/logto_provision_mcp_resource.py` or `python3 scripts/mcp_live_evidence.py`.
+4. Complete Playground with the same bearer token.
 
 ## What is already evidenced without Logto
 

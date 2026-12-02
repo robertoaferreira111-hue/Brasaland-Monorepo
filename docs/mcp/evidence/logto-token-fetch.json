@@ -1,0 +1,5 @@
+{
+  "ok": false,
+  "creds_source": "/Users/robertoferreira/Desktop/CURSOR PROJECTS-4GEEKS/MONOREPO COMPLETE/MCP Server_Connecting Agent to the Company's Tools/Brasaland-Monorepo/.env/logto",
+  "detail": "{\"code\": \"oidc.invalid_target\", \"message\": \"Invalid resource indicator.\", \"error\": \"invalid_target\", \"error_description\": \"resource indicator is missing, or unknown\"}"
+}

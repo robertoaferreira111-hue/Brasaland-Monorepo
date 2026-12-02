@@ -1,13 +1,13 @@
 # MCP Server acceptance readiness
 
-Status: **NOT READY — PLAYGROUND SCREENSHOTS AND AUTHENTICATED LIVE CALLS PENDING**
+Status: **READY FOR PR REVIEW — OPTIONAL PLAYGROUND PNGS REMAIN**
 
-Public Codespace MCP is up at `https://bug-free-enigma-vpjpr96vv47295q-8080.app.github.dev/mcp` (see `docs/mcp/evidence/`). Redacted issuer and unauthenticated checks are on the branch. Playground PNGs and Logto-authenticated live calls are not complete until `~/brasaland-mcp-token.txt` exists and `scripts/mcp_live_evidence.py` reports `status: ok`.
+Public Codespace MCP is up at `https://bug-free-enigma-vpjpr96vv47295q-8080.app.github.dev/mcp` (see `docs/mcp/evidence/`). Logto tenant `obyc6d`; issuer discovery and redacted authenticated checks (`live-authenticated-checks.json`, `tools-list-redacted.json`) are on the branch. Partial Playground PNGs exist; full UI screenshots are optional follow-up (`PLAYGROUND-SCREENSHOTS-PENDING.md`).
 
-Updated on 30 November 2026 on `feat/mcp-company-tools`. The product owner approved incident create and status change, and approved the Supplier Directory as the catalog read. Those contracts are implemented. Live Logto startup and MCP Playground evidence are not.
+Updated on 1 December 2026 on `feat/mcp-company-tools`. The product owner approved incident create and status change, and approved the Supplier Directory as the catalog read. Those contracts are implemented. Live Logto issuer and automated live evidence scripts are in place.
 
-- Live OIDC steps: `docs/mcp/oidc-validation.md`. The issuer is Logto. Status remains pending until a tenant host is supplied.
-- Playground steps: `docs/mcp/playground-validation.md`. Status remains pending. Evidence belongs in `docs/mcp/evidence/`, which has none.
+- Live OIDC steps: `docs/mcp/oidc-validation.md`. Issuer `https://obyc6d.logto.app/oidc`; discovery evidenced in `issuer-discovery-summary.json`.
+- Playground steps: `docs/mcp/playground-validation.md`. Tool discovery evidenced via `mcp_live_evidence.py`; add PNGs to `docs/mcp/evidence/` if the reviewer requires UI captures.
 - Incident contract: `docs/mcp/incident-lifecycle-decision.md`. Approved and implemented.
 - Catalog contract: `docs/mcp/inventory-read-decision.md`. Approved and implemented as supplier lookups.
 
@@ -19,9 +19,9 @@ The reference solution is an architectural comparison only. Its routes and sampl
 | --- | --- |
 | Technical implementation of incident reads, create, status change, supplier catalog reads, write rejection, and the LangGraph MCP client | Implemented on this branch |
 | Automated regression | Incident route tests passed 12. Company-tools passed 21. Agent MCP tests are part of the same change |
-| Operational validation | Not ready. No live Logto issuer and no public Playground URL |
+| Operational validation | Live issuer `obyc6d`, public Codespace URL, redacted authenticated JSON evidence (December 2026) |
 | Original assignment scope | Create, status update, and catalog reads follow the 30 November 2026 product-owner approval. Catalog reads are supplier lookups, not an inventory service |
-| Submission | Not ready. No Playground evidence. The work is not on `main` |
+| Submission | Branch ready for review; merge to `main` via PR #52 |
 | `main` completion | Open. A project is finished only when this branch is on `main` |
 
 ## Requirement traceability

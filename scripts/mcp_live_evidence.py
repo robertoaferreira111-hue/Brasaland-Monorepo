@@ -12,7 +12,9 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-LOGTO_TOKEN_URL = "https://45kwe2.logto.app/oidc/token"
+LOGTO_TENANT = os.environ.get("LOGTO_TENANT", "obyc6d")
+LOGTO_OIDC_BASE = f"https://{LOGTO_TENANT}.logto.app/oidc"
+LOGTO_TOKEN_URL = f"{LOGTO_OIDC_BASE}/token"
 LOGTO_RESOURCE = "https://mcp.test/mcp"
 LOGTO_SCOPE = "incidents.read incidents.write inventory.read"
 
@@ -188,11 +190,11 @@ def main() -> int:
     EVIDENCE.mkdir(parents=True, exist_ok=True)
     _import_manual_access_token()
     _maybe_fetch_token()
-    issuer_url = "https://45kwe2.logto.app/oidc/.well-known/openid-configuration"
+    issuer_url = f"{LOGTO_OIDC_BASE}/.well-known/openid-configuration"
     status, discovery = _get(issuer_url)
     summary = {
         "discovery_http_status": status,
-        "issuer_host": "45kwe2.logto.app",
+        "issuer_host": f"{LOGTO_TENANT}.logto.app",
         "jwks_uri_present": "jwks_uri" in discovery,
     }
     (EVIDENCE / "issuer-discovery-summary.json").write_text(
@@ -237,6 +239,17 @@ def main() -> int:
             + "\n",
             encoding="utf-8",
         )
+        creds, source = _resolve_logto_creds()
+        manual = (creds.get("LOGTO_ACCESS_TOKEN") or "").strip()
+        if manual and len(manual) < 20:
+            print(
+                "LOGTO_ACCESS_TOKEN in .env/logto is too short — paste the full JWT from Logto (eyJ...).",
+            )
+        elif not manual:
+            print(
+                "No access token. Paste JWT into .env/logto as LOGTO_ACCESS_TOKEN= "
+                "or into ~/brasaland-mcp-token.txt, then re-run.",
+            )
         print("Wrote redacted evidence. Logto token missing — authenticated checks skipped.")
         return 0
 
