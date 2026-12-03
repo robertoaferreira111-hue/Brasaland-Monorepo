@@ -10,6 +10,11 @@ from __future__ import annotations
 
 import data.pipelines.rag as rag
 
+from services.agent.harness.external_content import model_boundary
+from services.agent.harness.observability import emit
+from services.agent.harness.output_guards import review_output
+from services.agent.harness.screen import screen_question
+from services.agent.harness.system_prompt import MANAGER_SYSTEM
 from services.agent.routing import decide_route
 from services.agent.state import AgentState
 
@@ -63,15 +68,29 @@ def receive_question(state: AgentState) -> dict:
             "error": _EMPTY_QUESTION,
             "trace_steps": [_step("receive_question", 1, "empty question")],
         }
+    decision = screen_question(question, state.get("session_id"))
+    if decision.action == "allow":
+        return {
+            "question": question,
+            "error": None,
+            "trace_steps": [_step("receive_question", 1, "question accepted")],
+        }
+    summary = "guard blocked" if decision.action == "block" else "casual redirect"
     return {
         "question": question,
         "error": None,
-        "trace_steps": [_step("receive_question", 1, "question accepted")],
+        "answer": decision.answer,
+        "final_answer": decision.answer,
+        "guard_blocked": decision.action == "block",
+        "guard_redirect": decision.action == "redirect",
+        "trace_steps": [_step("receive_question", 1, summary)],
     }
 
 
 def after_receive(state: AgentState) -> str:
     if state.get("error") or not str(state.get("question", "")).strip():
+        return "end"
+    if state.get("guard_blocked") or state.get("guard_redirect"):
         return "end"
     return "route_intent"
 
@@ -208,9 +227,22 @@ def after_retrieve(state: AgentState) -> str:
 
 
 def query_node(state: AgentState) -> dict:
-    context = state.get("retrieved_context") or []
+    context = list(state.get("retrieved_context") or [])
+    tool_text = None
+    if state.get("tool_results"):
+        tool_text = _format_results(state.get("tool_results"))
+    boundary = model_boundary(
+        system=MANAGER_SYSTEM,
+        question=str(state.get("question", "")),
+        retrieved=context,
+        tool_text=tool_text,
+    )
     try:
-        answer = rag.generate_answer(state["question"], context)
+        answer = rag.generate_answer(
+            state["question"],
+            boundary.retrieved,
+            system=boundary.system,
+        )
     except Exception as exc:
         return {
             "error": f"Generation failed: {exc}",
@@ -233,19 +265,29 @@ def synthesize_answer(state: AgentState) -> dict:
     route = state.get("route")
     if route == "rag":
         answer = str(state.get("answer") or "")
-        return {
-            "final_answer": answer,
-            "trace_steps": [
-                _step("synthesize_answer", _next_order(state), "manual answer kept")
-            ],
-        }
-    tool_text = state.get("tool_answer") or _format_results(state.get("tool_results"))
-    if route == "both":
-        answer = _both_answer(tool_text, state)
-        summary = "ticket result and manuals"
+        summary = "manual answer kept"
     else:
-        answer = tool_text
-        summary = "ticket result only"
+        tool_text = state.get("tool_answer") or _format_results(state.get("tool_results"))
+        if route == "both":
+            answer = _both_answer(tool_text, state)
+            summary = "ticket result and manuals"
+        else:
+            answer = tool_text
+            summary = "ticket result only"
+    return _deliver(state, answer, summary)
+
+
+def _deliver(state: AgentState, answer: str, summary: str) -> dict:
+    checked = review_output(answer)
+    if checked.replaced and checked.failure_type and checked.guardrail:
+        emit(
+            guardrail=checked.guardrail,
+            failure_type=checked.failure_type,
+            action="block",
+            message=str(state.get("question") or ""),
+            session_id=state.get("session_id"),
+        )
+        answer = checked.text
     return {
         "answer": answer,
         "final_answer": answer,

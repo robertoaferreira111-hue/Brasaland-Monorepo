@@ -71,7 +71,7 @@ def _stub_manuals(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             }
         ]
 
-    def generate_answer(question: str, context: list[dict]) -> str:
+    def generate_answer(question: str, context: list[dict], **_kwargs: object) -> str:
         del question
         calls.append("generate_answer")
         assert context and context[0]["section"] == "Delays"

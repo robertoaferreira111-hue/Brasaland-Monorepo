@@ -1,0 +1,21 @@
+name: Guardrail acceptance
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  deterministic-guardrails:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv 0.9.6
+        run: pip install "uv==0.9.6"
+      - name: Install API dependencies from the lockfile
+        run: uv sync --frozen --python 3.12 --project services/api
+      - name: Deterministic security acceptance
+        run: services/api/.venv/bin/pytest tests/pipelines/test_guardrails_injection.py -q --tb=short
