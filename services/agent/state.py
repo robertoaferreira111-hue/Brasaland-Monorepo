@@ -3,7 +3,8 @@
 Each run answers the question it was given. The nodes need that question, the
 context retrieved for it, the answer, any error, and the trace of this run.
 Earlier turns are not stored. Carrying them would let a previous question
-change retrieval and generation for the current one.
+change retrieval and generation for the current one. session_id selects the
+guardrail counter for this caller. It is not a transcript.
 """
 
 from __future__ import annotations
@@ -34,3 +35,6 @@ class AgentState(TypedDict, total=False):
     tool_results: list[dict] | None
     tool_answer: str | None
     final_answer: str | None
+    session_id: str | None
+    guard_blocked: bool | None
+    guard_redirect: bool | None

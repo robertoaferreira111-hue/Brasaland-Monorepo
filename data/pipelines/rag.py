@@ -133,7 +133,18 @@ def _user_prompt(question: str, context: list[dict]) -> str:
     )
 
 
-def _complete(user_prompt: str) -> str:
+def resolve_system_prompt(system: str | None) -> str:
+    """Return the salesperson prompt unless the caller passes its own.
+
+    POST /knowledge/query leaves system unset. The support agent passes the
+    manager_support prompt. Retrieved text never belongs in this string.
+    """
+    if system is None:
+        return _SYSTEM
+    return system
+
+
+def _complete(user_prompt: str, *, system: str | None = None) -> str:
     _load_env()
     generation = _required("GENERATION_MODEL")
     embedding = _required("EMBEDDING_MODEL")
@@ -148,7 +159,7 @@ def _complete(user_prompt: str) -> str:
                 "model": generation,
                 "temperature": 0,
                 "messages": [
-                    {"role": "system", "content": _SYSTEM},
+                    {"role": "system", "content": resolve_system_prompt(system)},
                     {"role": "user", "content": user_prompt},
                 ],
             }
@@ -176,9 +187,25 @@ def _complete(user_prompt: str) -> str:
     return answer.strip()
 
 
-def generate_answer(question: str, context: list[dict]) -> str:
-    """Turn retrieved payloads into one English answer. Does not retrieve."""
-    return _complete(_user_prompt(question, context))
+def generate_answer(
+    question: str,
+    context: list[dict],
+    *,
+    system: str | None = None,
+) -> str:
+    """Turn retrieved payloads into one English answer. Does not retrieve.
+
+    system defaults to the knowledge-base salesperson prompt. The support
+    agent passes its manager_support prompt instead.
+    """
+    return _complete(_user_prompt(question, context), system=system)
+
+
+def complete_turn(user_message: str, *, system: str) -> str:
+    """Send one user message under an explicit system prompt. Does not retrieve."""
+    if not user_message.strip():
+        raise AnswerError("User message is empty")
+    return _complete(user_message, system=system)
 
 
 def query(question: str) -> str:

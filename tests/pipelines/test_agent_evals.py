@@ -73,7 +73,7 @@ def test_node_order_retrieve_before_query(monkeypatch: pytest.MonkeyPatch) -> No
             }
         ]
 
-    def generate_answer(question: str, context: list[dict]) -> str:
+    def generate_answer(question: str, context: list[dict], **_kwargs: object) -> str:
         del question
         calls.append("generate_answer")
         assert context and context[0]["section"] == "Program tiers"
@@ -126,7 +126,7 @@ def test_no_context_skips_generation(monkeypatch: pytest.MonkeyPatch) -> None:
         calls.append("retrieve")
         return []
 
-    def generate_answer(question: str, context: list[dict]) -> str:
+    def generate_answer(question: str, context: list[dict], **_kwargs: object) -> str:
         del question, context
         calls.append("generate_answer")
         raise AssertionError("generation must not run without context")

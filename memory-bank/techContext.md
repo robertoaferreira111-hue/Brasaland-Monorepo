@@ -35,6 +35,10 @@ There is no root workspace file and no `workspaces` field in the root `package.j
 
 There is still **no** root lint script. Do not invent `npm run lint`. Docker Compose is on `main` (PR #20): services cover API, website, backoffice, and talent.
 
+## Support agent guardrails
+
+The manager support graph is `services/agent/`. `POST /agent/query` accepts `question` and an optional `session_id`. `GET /agent/sessions/{session_id}/guardrails` returns `security`, `content`, `structural`, and `redirects`. The design is in `docs/agent/guardrails.md`. The acceptance command, from the repo root, is `services/api/.venv/bin/pytest tests/pipelines/test_guardrails_injection.py -q --tb=short` after `uv sync --frozen --python 3.12 --project services/api`. `uv run` fails when the checkout path contains a colon. CI is `.github/workflows/guardrails.yml`. The knowledge route still uses the salesperson prompt in `data/pipelines/rag.py`.
+
 ## What exists on main today (post AUTH PRs)
 
 ### `services/api`

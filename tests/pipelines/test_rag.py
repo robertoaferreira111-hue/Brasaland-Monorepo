@@ -56,8 +56,13 @@ def test_query_returns_llm_output_not_raw_chunks(monkeypatch) -> None:
         "section": "Program tiers",
     }
     prompts: list[str] = []
+    def complete(prompt: str, **kwargs: object) -> str:
+        assert kwargs.get("system") is None
+        prompts.append(prompt)
+        return "Sales answer"
+
     monkeypatch.setattr(rag, "retrieve", lambda question: [chunk])
-    monkeypatch.setattr(rag, "_complete", lambda prompt: prompts.append(prompt) or "Sales answer")
+    monkeypatch.setattr(rag, "_complete", complete)
     answer = rag.query("how many points do I need for Gold tier?")
     assert answer == "Sales answer"
     assert chunk["text"] not in answer
@@ -70,7 +75,7 @@ def test_query_empty_context_still_calls_the_llm(monkeypatch) -> None:
     monkeypatch.setattr(
         rag,
         "_complete",
-        lambda prompt: prompts.append(prompt) or rag._NOT_ENOUGH,
+        lambda prompt, **_kwargs: prompts.append(prompt) or rag._NOT_ENOUGH,
     )
     answer = rag.query("What is the wifi password for the Medellín office?")
     assert answer == rag._NOT_ENOUGH
