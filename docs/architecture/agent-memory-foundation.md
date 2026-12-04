@@ -93,8 +93,12 @@ PASS for isolated PostgreSQL integration of the memory and proposal lifecycle. S
 
 `services/agent/memory/context.py` formats active facts and the session pending proposal for `query_node`. Tests: `tests/pipelines/test_agent_memory_context.py` (in-memory / graph doubles; not alone Postgres evidence).
 
+## Local database apply
+
+On 2026-12-04 the migration was applied to the local Docker Postgres 16 container `brasaland-dev-postgres` (database `brasaland` on `127.0.0.1:5432`). Tables `proposals`, `decisions`, `memories`, `audit_events`, and `consolidations` exist under schema `agent_memory`, with the active-subject and one-pending-session unique indexes. A separate cloud or production database still requires its own explicit authorization before apply.
+
 ## Still open
 
-- Apply the migration to a shared or production database only with explicit authorization.
+- Cloud/production migration apply only with explicit authorization.
 - Scheduled consolidation and automatic verification remain out of scope.
-- Merge to `main` is not authorized until an explicitly authorized integration phase.
+- Staff authentication for `actor_id`, question-scoped category filtering / prompt budget, and Milestone 8 Part 2 harness/realtime work remain out of scope for Part 1.

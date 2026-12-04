@@ -1,0 +1,44 @@
+name: Agent memory acceptance
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  agent-memory:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: memory_test
+          POSTGRES_PASSWORD: memory_test
+          POSTGRES_DB: brasaland_agent_memory_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U memory_test -d brasaland_agent_memory_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      AGENT_MEMORY_TEST_DATABASE_URL: postgresql://memory_test:memory_test@127.0.0.1:5432/brasaland_agent_memory_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv 0.9.6
+        run: pip install "uv==0.9.6"
+      - name: Install API dependencies from the lockfile
+        run: uv sync --frozen --python 3.12 --project services/api
+      - name: Operational memory suites
+        run: |
+          services/api/.venv/bin/pytest \
+            tests/pipelines/test_agent_memory_postgres.py \
+            tests/pipelines/test_agent_memory.py \
+            tests/pipelines/test_agent_memory_proposals.py \
+            tests/pipelines/test_agent_memory_decisions.py \
+            tests/pipelines/test_agent_memory_context.py \
+            -q --tb=short
