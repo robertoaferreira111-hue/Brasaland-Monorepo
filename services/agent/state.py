@@ -38,3 +38,4 @@ class AgentState(TypedDict, total=False):
     session_id: str | None
     guard_blocked: bool | None
     guard_redirect: bool | None
+    memory_proposal: dict | None

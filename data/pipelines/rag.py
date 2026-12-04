@@ -187,18 +187,39 @@ def _complete(user_prompt: str, *, system: str | None = None) -> str:
     return answer.strip()
 
 
+_EVALUATION_CONTRACT = (
+    "Reply with one JSON object and no other text. "
+    'Keys are "answer", "memory_action", and "proposal". '
+    '"memory_action" is none, propose, approve, reject, edit, ambiguous, or discard. '
+    "Use approve only for an explicit remember request about the pending proposal. "
+    "Bare yes or sí alone is ambiguous, not approve. "
+    "When it is propose or edit, proposal has location, category, subject, fact_text, "
+    "rationale, and verification_ref. verification_ref may be null. "
+    "Do not invent proposal_id, memory_id, or verification_status. "
+    "Propose only a lasting operational fact the manager stated for one restaurant. "
+    "Do not propose thanks, translations, one-off questions, guesses, payroll, "
+    "or customer personal data."
+)
+
+
 def generate_answer(
     question: str,
     context: list[dict],
     *,
     system: str | None = None,
+    evaluation: bool = False,
 ) -> str:
-    """Turn retrieved payloads into one English answer. Does not retrieve.
+    """Turn retrieved payloads into one answer. Does not retrieve.
 
     system defaults to the knowledge-base salesperson prompt. The support
-    agent passes its manager_support prompt instead.
+    agent passes its manager_support prompt instead. evaluation asks that
+    same model call for a JSON answer and memory action. It does not call
+    the model again.
     """
-    return _complete(_user_prompt(question, context), system=system)
+    prompt = _user_prompt(question, context)
+    if evaluation:
+        prompt = f"{prompt}\n\n{_EVALUATION_CONTRACT}"
+    return _complete(prompt, system=system)
 
 
 def complete_turn(user_message: str, *, system: str) -> str:
