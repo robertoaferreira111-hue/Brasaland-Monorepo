@@ -39,6 +39,10 @@ There is still **no** root lint script. Do not invent `npm run lint`. Docker Com
 
 The manager support graph is `services/agent/`. `POST /agent/query` accepts `question` and an optional `session_id`. `GET /agent/sessions/{session_id}/guardrails` returns `security`, `content`, `structural`, and `redirects`. The design is in `docs/agent/guardrails.md`. The acceptance command, from the repo root, is `services/api/.venv/bin/pytest tests/pipelines/test_guardrails_injection.py -q --tb=short` after `uv sync --frozen --python 3.12 --project services/api`. `uv run` fails when the checkout path contains a colon. CI is `.github/workflows/guardrails.yml`. The knowledge route still uses the salesperson prompt in `data/pipelines/rag.py`.
 
+## Support agent operational memory
+
+PostgreSQL schema `agent_memory` (migration `services/api/supabase/migrations/20261203230000_create_agent_memory.sql`) is the durable store for proposals, decisions, memories, audit events, and consolidations. Package code lives in `services/agent/memory/`. Design notes and ADRs are under `docs/architecture/`. The agent uses `DATABASE_URL` via `psycopg` for memory reads/writes; company RAG remains `brasaland_knowledge` only. Local acceptance: set `AGENT_MEMORY_TEST_DATABASE_URL` to an isolated database whose name contains `test` (never `brasaland`), then `services/api/.venv/bin/pytest tests/pipelines/test_agent_memory*.py -q --tb=short`. CI is `.github/workflows/agent-memory.yml` (see `docs/agent/memory-ci.md`). Applied on 2026-12-04 to local Docker Postgres `brasaland-dev-postgres` / database `brasaland`.
+
 ## What exists on main today (post AUTH PRs)
 
 ### `services/api`
