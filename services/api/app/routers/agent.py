@@ -65,11 +65,27 @@ class AgentQueryRequest(BaseModel):
         return text
 
 
+class MemoryProposalResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    proposal_id: str
+    operation: str
+    location: str
+    category: str
+    subject: str
+    proposed_content: str
+    verification_status: str
+    language: str
+    rationale: str
+    target_memory_id: str | None = None
+
+
 class AgentQueryResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     answer: str
     trace_id: str
+    memory_proposal: MemoryProposalResponse | None = None
 
 
 class GuardrailSummary(BaseModel):
@@ -100,7 +116,11 @@ def _failure_detail(error: str, trace_id: str) -> tuple[int, str]:
     )
 
 
-@router.post("/agent/query", response_model=AgentQueryResponse)
+@router.post(
+    "/agent/query",
+    response_model=AgentQueryResponse,
+    response_model_exclude_none=True,
+)
 def agent_query(body: AgentQueryRequest) -> AgentQueryResponse:
     trace_id = new_trace_id()
     payload: dict[str, str] = {"question": body.question}
@@ -127,7 +147,12 @@ def agent_query(body: AgentQueryRequest) -> AgentQueryResponse:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Agent failed. Check trace {trace_id}.",
         ) from None
-    return AgentQueryResponse(answer=answer, trace_id=trace_id)
+    proposal = result.get("memory_proposal")
+    return AgentQueryResponse(
+        answer=answer,
+        trace_id=trace_id,
+        memory_proposal=None if not isinstance(proposal, dict) else MemoryProposalResponse(**proposal),
+    )
 
 
 @router.get("/agent/sessions/{session_id}/guardrails", response_model=GuardrailSummary)

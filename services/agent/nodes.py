@@ -9,12 +9,19 @@ not raise and it does not invent a status.
 from __future__ import annotations
 
 import data.pipelines.rag as rag
+from langchain_core.runnables import RunnableConfig
 
 from services.agent.harness.external_content import model_boundary
 from services.agent.harness.observability import emit
 from services.agent.harness.output_guards import review_output
 from services.agent.harness.screen import screen_question
 from services.agent.harness.system_prompt import MANAGER_SYSTEM
+from services.agent.memory.context import load_answer_memory_context
+from services.agent.memory.decisions import decision_store
+from services.agent.memory.evaluation import parse_model_output
+from services.agent.memory.models import InvalidMemory, MemoryUnavailable
+from services.agent.memory.proposals import proposal_store
+from services.agent.memory.validation import require_session, require_trace
 from services.agent.routing import decide_route
 from services.agent.state import AgentState
 
@@ -226,33 +233,118 @@ def after_retrieve(state: AgentState) -> str:
     return "query"
 
 
-def query_node(state: AgentState) -> dict:
+def query_node(state: AgentState, config: RunnableConfig) -> dict:
     context = list(state.get("retrieved_context") or [])
     tool_text = None
     if state.get("tool_results"):
         tool_text = _format_results(state.get("tool_results"))
+    question = str(state.get("question", ""))
+    session_id = _proposal_session(state.get("session_id"))
+    memory = load_answer_memory_context(question=question, session_id=session_id)
+    if memory.chunks:
+        context = context + list(memory.chunks)
     boundary = model_boundary(
         system=MANAGER_SYSTEM,
-        question=str(state.get("question", "")),
+        question=question,
         retrieved=context,
         tool_text=tool_text,
     )
     try:
-        answer = rag.generate_answer(
-            state["question"],
+        raw = rag.generate_answer(
+            question,
             boundary.retrieved,
             system=boundary.system,
+            evaluation=session_id is not None,
         )
     except Exception as exc:
         return {
             "error": f"Generation failed: {exc}",
             "trace_steps": [_step("query", _next_order(state), "generation failed")],
         }
+    if not isinstance(raw, str):
+        return {
+            "error": "Generation failed: answer was not text",
+            "trace_steps": [_step("query", _next_order(state), "generation failed")],
+        }
+    answer = raw
+    proposal = None
+    if session_id is not None:
+        evaluation = parse_model_output(raw)
+        answer = evaluation.answer
+        answer, proposal = _memory_turn(state, config, session_id, evaluation)
     return {
         "answer": answer,
+        "memory_proposal": proposal,
         "error": None,
         "trace_steps": [_step("query", _next_order(state), "answer generated")],
     }
+
+
+def _proposal_session(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return require_session(value)
+    except InvalidMemory:
+        return None
+
+
+def _memory_turn(
+    state: AgentState,
+    config: RunnableConfig,
+    session_id: str,
+    evaluation: object,
+) -> tuple[str, dict | None]:
+    trace = _trace_id(config)
+    question = str(state.get("question") or "")
+    answer = str(getattr(evaluation, "answer", ""))
+    action = str(getattr(evaluation, "memory_action", "none"))
+    candidate = getattr(evaluation, "proposal", None)
+    claimed = getattr(evaluation, "claimed_proposal_id", None)
+    try:
+        if action in {"approve", "reject", "edit", "ambiguous", "discard"}:
+            decided = decision_store().decide(
+                session_id=session_id,
+                origin_trace_id=trace,
+                question=question,
+                answer=answer,
+                action=action,
+                revision=candidate if isinstance(candidate, dict) else None,
+                claimed_proposal_id=claimed if isinstance(claimed, str) else None,
+            )
+            if decided.outcome == "discarded" and isinstance(candidate, dict):
+                created = proposal_store().consider(
+                    session_id=session_id,
+                    origin_trace_id=trace,
+                    question=question,
+                    candidate=candidate,
+                    answer=decided.answer,
+                )
+                return created.answer, created.proposal
+            return decided.answer, decided.proposal
+        if action == "propose" and isinstance(candidate, dict):
+            created = proposal_store().consider(
+                session_id=session_id,
+                origin_trace_id=trace,
+                question=question,
+                candidate=candidate,
+                answer=answer,
+            )
+            return created.answer, created.proposal
+    except MemoryUnavailable:
+        return answer, None
+    return answer, None
+
+
+def _trace_id(config: RunnableConfig) -> str:
+    configurable = config.get("configurable") if isinstance(config, dict) else None
+    trace = ""
+    if isinstance(configurable, dict):
+        trace = str(configurable.get("thread_id") or "")
+    try:
+        return require_trace(trace)
+    except InvalidMemory:
+        return "query"
 
 
 def after_query(state: AgentState) -> str:
