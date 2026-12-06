@@ -42,3 +42,10 @@ def store_pdf(ticket_id: UUID, content: bytes) -> str:
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(content)
     return relative_pdf_path(ticket_id)
+
+
+def delete_pdf(ticket_id: UUID) -> None:
+    """Remove a stored PDF if present (upload rollback / orphan cleanup)."""
+    target = absolute_pdf_path(ticket_id)
+    if target.is_file():
+        target.unlink()

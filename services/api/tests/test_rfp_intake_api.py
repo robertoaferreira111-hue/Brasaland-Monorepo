@@ -80,6 +80,9 @@ def rfp_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     db_path = tmp_path / "auth.json"
     monkeypatch.setattr("app.database.DEFAULT_DB_PATH", db_path)
+    # API tests use a minimal PDF fixture; stub conversion so BackgroundTasks
+    # do not run MarkItDown on invalid bytes. Runner behavior is covered elsewhere.
+    monkeypatch.setattr(rfp_runner, "process_intake", lambda ticket_id: None)
 
     with TestClient(app) as client:
         assert (
@@ -244,3 +247,23 @@ def test_concurrent_uploads_are_independent(rfp_client):
         detail = client.get(f"/rfp/tickets/{ticket_id}").json()
         assert detail["status"] == "analyzing"
         assert (root / detail["raw_pdf_path"]).is_file()
+
+
+def test_upload_rolls_back_pdf_when_ticket_insert_fails(
+    rfp_client, monkeypatch: pytest.MonkeyPatch
+):
+    """Phase 2 defect fix: file write then failed commit must not leave orphans."""
+    client, root = rfp_client
+    from sqlmodel import Session as SQLSession
+
+    def failing_commit(self):
+        raise RuntimeError("forced commit failure")
+
+    monkeypatch.setattr(SQLSession, "commit", failing_commit)
+    response = client.post(
+        "/rfp/upload",
+        files={"file": ("orphan.pdf", _MIN_PDF, "application/pdf")},
+    )
+    assert response.status_code == 500
+    rfp_dir = root / "data" / "raw" / "rfp"
+    assert list(rfp_dir.glob("*.pdf")) == []

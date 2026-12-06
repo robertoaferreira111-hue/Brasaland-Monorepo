@@ -44,7 +44,7 @@ from data.pipelines.rfp_intake.models import (  # noqa: E402
     Ticket,
 )
 from data.pipelines.rfp_intake.runner import run_intake  # noqa: E402
-from data.pipelines.rfp_intake.storage import store_pdf  # noqa: E402
+from data.pipelines.rfp_intake.storage import delete_pdf, store_pdf  # noqa: E402
 
 router = APIRouter(
     prefix="/rfp",
@@ -259,16 +259,24 @@ async def upload_rfp(
     )
 
     ticket = Ticket.create(raw_pdf_path="pending")
+    relative: str | None = None
     try:
+        # Write file first, then insert. On DB failure delete the PDF so we do
+        # not leave orphans under data/raw/rfp/. A committed ticket always
+        # points at a file that was written before the insert.
         relative = store_pdf(ticket.ticket_id, payload)
         ticket.raw_pdf_path = relative
         db.add(ticket)
         db.commit()
         db.refresh(ticket)
     except HTTPException:
+        if relative is not None:
+            delete_pdf(ticket.ticket_id)
         raise
     except Exception as exc:  # noqa: BLE001
         db.rollback()
+        if relative is not None:
+            delete_pdf(ticket.ticket_id)
         raise _storage_unavailable(exc) from exc
 
     background_tasks.add_task(run_intake, ticket.ticket_id)
