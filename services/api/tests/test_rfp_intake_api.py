@@ -1,0 +1,246 @@
+"""HTTP tests for async RFP intake upload, GET, and list.
+
+Requires ``RFP_INTAKE_TEST_DATABASE_URL`` (database name must contain ``test``).
+Skips cleanly when that env var is absent.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, text
+
+_ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(_ROOT))
+
+from app.config import clear_settings_cache  # noqa: E402
+from app.main import app  # noqa: E402
+from data.pipelines.rfp_intake.db import reset_engine  # noqa: E402
+from data.pipelines.rfp_intake import runner as rfp_runner  # noqa: E402
+
+_MIGRATIONS = (
+    _ROOT
+    / "services"
+    / "api"
+    / "supabase"
+    / "migrations"
+    / "20261206194500_create_rfp_intake.sql",
+    _ROOT
+    / "services"
+    / "api"
+    / "supabase"
+    / "migrations"
+    / "20261206200000_rfp_tickets_pipeline_failure.sql",
+)
+_SHARED = {"", "brasaland", "postgres", "template0", "template1"}
+_MIN_PDF = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
+
+
+def _database_url() -> str:
+    url = os.environ.get("RFP_INTAKE_TEST_DATABASE_URL", "").strip()
+    if not url:
+        pytest.skip(
+            "RFP_INTAKE_TEST_DATABASE_URL is not set. "
+            "RFP API tests need an isolated Postgres database."
+        )
+    parts = urlsplit(url)
+    name = parts.path.lstrip("/").split("?")[0]
+    if name in _SHARED:
+        pytest.fail(f"refusing shared database {name or '(empty)'}")
+    if "test" not in name.casefold():
+        pytest.fail(f"refusing database without a test marker: {name}")
+    return url
+
+
+def _apply_migrations(url: str) -> None:
+    engine = create_engine(url, pool_pre_ping=True)
+    with engine.begin() as conn:
+        conn.execute(text("drop schema if exists rfp_intake cascade"))
+        for path in _MIGRATIONS:
+            conn.exec_driver_sql(path.read_text(encoding="utf-8"))
+    engine.dispose()
+
+
+@pytest.fixture()
+def rfp_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    url = _database_url()
+    _apply_migrations(url)
+    monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.setenv("BRASALAND_ROOT", str(tmp_path))
+    monkeypatch.setenv("JWT_SECRET", "test-secret-key-for-auth-suite-32b")
+    monkeypatch.setenv("RFP_MAX_UPLOAD_BYTES", "1048576")
+    clear_settings_cache()
+    reset_engine()
+
+    db_path = tmp_path / "auth.json"
+    monkeypatch.setattr("app.database.DEFAULT_DB_PATH", db_path)
+
+    with TestClient(app) as client:
+        assert (
+            client.post(
+                "/users",
+                json={"email": "rfp-staff@brasaland.com", "password": "secret-pass"},
+            ).status_code
+            == 201
+        )
+        login = client.post(
+            "/auth/login",
+            json={"email": "rfp-staff@brasaland.com", "password": "secret-pass"},
+        )
+        assert login.status_code == 200
+        client.headers.update(
+            {"Authorization": f"Bearer {login.json()['access_token']}"}
+        )
+        yield client, tmp_path
+
+    clear_settings_cache()
+    reset_engine()
+
+
+def test_upload_requires_auth(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    url = _database_url()
+    _apply_migrations(url)
+    monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.setenv("BRASALAND_ROOT", str(tmp_path))
+    monkeypatch.setattr("app.database.DEFAULT_DB_PATH", tmp_path / "auth.json")
+    clear_settings_cache()
+    reset_engine()
+    with TestClient(app) as anonymous:
+        response = anonymous.post(
+            "/rfp/upload",
+            files={"file": ("x.pdf", _MIN_PDF, "application/pdf")},
+        )
+    assert response.status_code == 401
+
+
+def test_upload_success_creates_ticket_and_file(rfp_client):
+    client, root = rfp_client
+    response = client.post(
+        "/rfp/upload",
+        files={"file": ("proposal.pdf", _MIN_PDF, "application/pdf")},
+    )
+    assert response.status_code == 202
+    body = response.json()
+    assert body["status"] == "analyzing"
+    ticket_id = body["ticket_id"]
+
+    detail = client.get(f"/rfp/tickets/{ticket_id}")
+    assert detail.status_code == 200
+    payload = detail.json()
+    assert payload["status"] == "analyzing"
+    assert payload["raw_pdf_path"].endswith(f"{ticket_id}.pdf")
+    assert payload["pipeline_error"] is None
+    stored = root / payload["raw_pdf_path"]
+    assert stored.is_file()
+    assert stored.read_bytes().startswith(b"%PDF")
+    assert "proposal.pdf" not in payload["raw_pdf_path"]
+
+
+@pytest.mark.parametrize(
+    ("filename", "content_type", "content", "detail_part"),
+    [
+        ("notes.txt", "text/plain", b"hello", "Only PDF"),
+        ("doc.pdf", "application/pdf", b"", "Empty file"),
+        ("doc.pdf", "application/pdf", b"not-a-pdf", "Unreadable"),
+        ("doc.pdf", "application/msword", _MIN_PDF, "Only PDF"),
+    ],
+)
+def test_upload_validation_rejects(
+    rfp_client, filename, content_type, content, detail_part
+):
+    client, _root = rfp_client
+    response = client.post(
+        "/rfp/upload",
+        files={"file": (filename, content, content_type)},
+    )
+    assert response.status_code == 400
+    assert detail_part in response.json()["detail"]
+
+
+def test_upload_rejects_oversize(rfp_client, monkeypatch: pytest.MonkeyPatch):
+    client, _root = rfp_client
+    monkeypatch.setenv("RFP_MAX_UPLOAD_BYTES", "32")
+    clear_settings_cache()
+    response = client.post(
+        "/rfp/upload",
+        files={"file": ("big.pdf", _MIN_PDF + (b"x" * 64), "application/pdf")},
+    )
+    assert response.status_code == 400
+    assert "size limit" in response.json()["detail"]
+
+
+def test_list_newest_first_and_bounded(rfp_client):
+    client, _root = rfp_client
+    ids = []
+    for index in range(3):
+        response = client.post(
+            "/rfp/upload",
+            files={
+                "file": (f"{index}.pdf", _MIN_PDF + str(index).encode(), "application/pdf")
+            },
+        )
+        assert response.status_code == 202
+        ids.append(response.json()["ticket_id"])
+
+    listed = client.get("/rfp/tickets", params={"limit": 2})
+    assert listed.status_code == 200
+    body = listed.json()
+    assert body["limit"] == 2
+    assert len(body["items"]) == 2
+    assert body["items"][0]["ticket_id"] == ids[-1]
+    assert body["items"][1]["ticket_id"] == ids[-2]
+    assert all(item["status"] == "analyzing" for item in body["items"])
+
+
+def test_get_missing_ticket_404(rfp_client):
+    client, _root = rfp_client
+    response = client.get("/rfp/tickets/00000000-0000-0000-0000-000000000099")
+    assert response.status_code == 404
+
+
+def test_pipeline_failure_surfaces_without_leaving_analyzing(rfp_client, monkeypatch):
+    client, _root = rfp_client
+
+    def boom(ticket_id):
+        raise RuntimeError(f"forced failure for {ticket_id}")
+
+    monkeypatch.setattr(rfp_runner, "process_intake", boom)
+    response = client.post(
+        "/rfp/upload",
+        files={"file": ("fail.pdf", _MIN_PDF, "application/pdf")},
+    )
+    assert response.status_code == 202
+    ticket_id = response.json()["ticket_id"]
+    detail = client.get(f"/rfp/tickets/{ticket_id}").json()
+    assert detail["status"] == "analyzing"
+    assert detail["pipeline_error"] is not None
+    assert "RuntimeError" in detail["pipeline_error"]
+    assert detail["pipeline_failed_at"] is not None
+
+
+def test_concurrent_uploads_are_independent(rfp_client):
+    client, root = rfp_client
+
+    def _upload(tag: bytes):
+        return client.post(
+            "/rfp/upload",
+            files={"file": ("c.pdf", _MIN_PDF + tag, "application/pdf")},
+        )
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(_upload, bytes([i])) for i in range(4)]
+        responses = [future.result() for future in futures]
+
+    assert all(response.status_code == 202 for response in responses)
+    ticket_ids = {response.json()["ticket_id"] for response in responses}
+    assert len(ticket_ids) == 4
+    for ticket_id in ticket_ids:
+        detail = client.get(f"/rfp/tickets/{ticket_id}").json()
+        assert detail["status"] == "analyzing"
+        assert (root / detail["raw_pdf_path"]).is_file()

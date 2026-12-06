@@ -31,13 +31,19 @@ from data.pipelines.rfp_intake.models import (  # noqa: E402
 )
 from data.pipelines.rfp_intake.schema_compare import compare_schema  # noqa: E402
 
-_MIGRATION = (
+_MIGRATIONS = (
     _ROOT
     / "services"
     / "api"
     / "supabase"
     / "migrations"
-    / "20261206194500_create_rfp_intake.sql"
+    / "20261206194500_create_rfp_intake.sql",
+    _ROOT
+    / "services"
+    / "api"
+    / "supabase"
+    / "migrations"
+    / "20261206200000_rfp_tickets_pipeline_failure.sql",
 )
 _SHARED = {"", "brasaland", "postgres", "template0", "template1"}
 
@@ -62,9 +68,10 @@ def _database_url() -> str:
 def engine():
     url = _database_url()
     engine = create_engine(url, pool_pre_ping=True)
-    sql = _MIGRATION.read_text(encoding="utf-8")
     with engine.begin() as conn:
-        conn.exec_driver_sql(sql)
+        conn.exec_driver_sql("drop schema if exists rfp_intake cascade")
+        for path in _MIGRATIONS:
+            conn.exec_driver_sql(path.read_text(encoding="utf-8"))
     yield engine
     engine.dispose()
 
