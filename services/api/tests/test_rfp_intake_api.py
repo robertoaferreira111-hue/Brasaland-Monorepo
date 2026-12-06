@@ -80,9 +80,10 @@ def rfp_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     db_path = tmp_path / "auth.json"
     monkeypatch.setattr("app.database.DEFAULT_DB_PATH", db_path)
-    # API tests use a minimal PDF fixture; stub conversion so BackgroundTasks
-    # do not run MarkItDown on invalid bytes. Runner behavior is covered elsewhere.
-    monkeypatch.setattr(rfp_runner, "process_intake", lambda ticket_id: None)
+    # API tests use a minimal PDF fixture; stub the router-bound entrypoint so
+    # TestClient threads do not race on reset_engine()/MarkItDown. Runner
+    # behavior is covered in tests/pipelines/test_rfp_runner_pipeline.py.
+    monkeypatch.setattr("app.routers.rfp.run_intake", lambda ticket_id: None)
 
     with TestClient(app) as client:
         assert (
@@ -211,9 +212,13 @@ def test_pipeline_failure_surfaces_without_leaving_analyzing(rfp_client, monkeyp
     client, _root = rfp_client
 
     def boom(ticket_id):
-        raise RuntimeError(f"forced failure for {ticket_id}")
+        # Mimic run_intake's failure path without MarkItDown.
+        try:
+            raise RuntimeError(f"forced failure for {ticket_id}")
+        except Exception as exc:  # noqa: BLE001
+            rfp_runner._record_failure(ticket_id, exc)
 
-    monkeypatch.setattr(rfp_runner, "process_intake", boom)
+    monkeypatch.setattr("app.routers.rfp.run_intake", boom)
     response = client.post(
         "/rfp/upload",
         files={"file": ("fail.pdf", _MIN_PDF, "application/pdf")},
