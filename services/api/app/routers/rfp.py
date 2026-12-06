@@ -75,6 +75,8 @@ class DepartmentSectionView(BaseModel):
     key_aspects: list[str]
     open_questions: list[str]
     suggested_contact_role: str | None = None
+    section_refs: list[str] = Field(default_factory=list)
+    prompt_context: str | None = None
 
 
 class RfpMetadataView(BaseModel):
@@ -92,6 +94,7 @@ class RfpMetadataView(BaseModel):
     classifier_confidence: float | None = None
     classifier_reason: str | None = None
     classifier_detected_departments: list[str] | None = None
+    routing_notes: dict[str, Any] | None = None
 
 
 class TicketDetail(BaseModel):
@@ -206,6 +209,7 @@ def _ticket_detail(
             classifier_confidence=meta.classifier_confidence,
             classifier_reason=meta.classifier_reason,
             classifier_detected_departments=meta.classifier_detected_departments,
+            routing_notes=meta.routing_notes,
         )
     return TicketDetail(
         ticket_id=ticket.ticket_id,
@@ -229,6 +233,8 @@ def _ticket_detail(
                 key_aspects=list(section.key_aspects or []),
                 open_questions=list(section.open_questions or []),
                 suggested_contact_role=section.suggested_contact_role,
+                section_refs=list(section.section_refs or []),
+                prompt_context=section.prompt_context,
             )
             for section in sections
         ],
