@@ -1,1 +1,1 @@
-"""RFP intake agents (classifier, orchestrator, synthesizer, workers)."""
+"""RFP intake agents (classifier, orchestrator; workers/synthesizer in Phase 4b)."""
