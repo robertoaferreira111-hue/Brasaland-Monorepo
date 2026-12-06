@@ -69,6 +69,17 @@ def pipeline_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             conn.exec_driver_sql(path.read_text(encoding="utf-8"))
     monkeypatch.setenv("DATABASE_URL", url)
     monkeypatch.setenv("BRASALAND_ROOT", str(tmp_path))
+    # Keep mocked suites offline. Use empty strings so load_dotenv(override=False)
+    # cannot refill keys from the local root .env.
+    for key in (
+        "GENERATION_MODEL",
+        "GENERATION_BASE_URL",
+        "GENERATION_API_KEY",
+        "EMBEDDING_MODEL",
+        "EMBEDDING_BASE_URL",
+        "EMBEDDING_API_KEY",
+    ):
+        monkeypatch.setenv(key, "")
     clear_settings_cache()
     reset_engine()
     reset_rfp_intake_graph()
@@ -94,6 +105,13 @@ def _seed_ticket(seed_name: str) -> Ticket:
 
 
 def _mock_accept_all_four(monkeypatch: pytest.MonkeyPatch) -> None:
+    from data.pipelines.rfp_intake.agents.synthesizer import (
+        ROUTING_NEXT_PART2,
+        SynthesizerResult,
+    )
+    from data.pipelines.rfp_intake.agents.workers import WorkerResult
+    from data.pipelines.rfp_intake.constants import suggested_contact_for
+
     def fake_classify(markdown, metadata=None, *, chat=None):
         return ClassifierResult(
             is_rfp=True,
@@ -128,10 +146,39 @@ def _mock_accept_all_four(monkeypatch: pytest.MonkeyPatch) -> None:
             }
         )
 
+    def fake_worker(*, department_id, prompt_context, section_refs=None, metadata=None, chat=None):
+        return WorkerResult(
+            department_id=department_id,
+            key_aspects=[f"{department_id} aspect"],
+            open_questions=[],
+            suggested_contact_role=suggested_contact_for(department_id),
+        )
+
+    def fake_synth(*, metadata, worker_results, readability_scores=None, chat=None):
+        return SynthesizerResult.model_validate(
+            {
+                "summary": "RFP from Sunset Bay Resorts",
+                "by_department": [
+                    {
+                        "department": row["department_id"],
+                        "needs": row["key_aspects"],
+                        "contact": row["suggested_contact_role"],
+                    }
+                    for row in worker_results
+                ],
+                "readability_estimate": "moderate",
+                "routing_next": ROUTING_NEXT_PART2,
+            }
+        )
+
     monkeypatch.setattr(
         "data.pipelines.rfp_intake.nodes.classify_document", fake_classify
     )
     monkeypatch.setattr("data.pipelines.rfp_intake.nodes.orchestrate", fake_orch)
+    monkeypatch.setattr(
+        "data.pipelines.rfp_intake.nodes.run_department_worker", fake_worker
+    )
+    monkeypatch.setattr("data.pipelines.rfp_intake.nodes.synthesize", fake_synth)
 
 
 def test_process_intake_formal_seed(pipeline_env, monkeypatch) -> None:
@@ -148,9 +195,11 @@ def test_process_intake_formal_seed(pipeline_env, monkeypatch) -> None:
         meta = db.exec(
             select(RfpMetadata).where(RfpMetadata.ticket_id == ticket.ticket_id)
         ).one()
-    assert loaded.status == "analyzing"
+    assert loaded.status == "intake_complete"
     assert loaded.markdown_path and loaded.markdown_path.endswith(".md")
     assert (Path(os.environ["BRASALAND_ROOT"]) / loaded.markdown_path).is_file()
+    assert loaded.synthesizer_summary
+    assert loaded.synthesizer_payload["ticket_id"] == str(ticket.ticket_id)
     assert meta.client_name and "Sunset Bay" in meta.client_name
     assert meta.readability_scores is not None
     assert meta.classifier_is_rfp is True

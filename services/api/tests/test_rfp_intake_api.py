@@ -81,6 +81,15 @@ def rfp_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("BRASALAND_ROOT", str(tmp_path))
     monkeypatch.setenv("JWT_SECRET", "test-secret-key-for-auth-suite-32b")
     monkeypatch.setenv("RFP_MAX_UPLOAD_BYTES", "1048576")
+    for key in (
+        "GENERATION_MODEL",
+        "GENERATION_BASE_URL",
+        "GENERATION_API_KEY",
+        "EMBEDDING_MODEL",
+        "EMBEDDING_BASE_URL",
+        "EMBEDDING_API_KEY",
+    ):
+        monkeypatch.setenv(key, "")
     clear_settings_cache()
     reset_engine()
 
@@ -289,6 +298,15 @@ def rfp_client_live_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("BRASALAND_ROOT", str(tmp_path))
     monkeypatch.setenv("JWT_SECRET", "test-secret-key-for-auth-suite-32b")
     monkeypatch.setenv("RFP_MAX_UPLOAD_BYTES", "1048576")
+    for key in (
+        "GENERATION_MODEL",
+        "GENERATION_BASE_URL",
+        "GENERATION_API_KEY",
+        "EMBEDDING_MODEL",
+        "EMBEDDING_BASE_URL",
+        "EMBEDDING_API_KEY",
+    ):
+        monkeypatch.setenv(key, "")
     clear_settings_cache()
     reset_engine()
     from data.pipelines.rfp_intake.graph import reset_rfp_intake_graph
@@ -339,9 +357,15 @@ def test_garbage_pdf_records_pipeline_error_without_stubbing_run_intake(
 def test_e2e_seed_pdf_through_upload_and_pipeline_without_stubbing_run_intake(
     rfp_client_live_pipeline, monkeypatch: pytest.MonkeyPatch
 ):
-    """Real seed + real run_intake; only classifier/orchestrator LLM calls mocked."""
+    """Real seed + real run_intake; LLM agent calls mocked (convert is live)."""
     from data.pipelines.rfp_intake.agents.classifier import ClassifierResult
     from data.pipelines.rfp_intake.agents.orchestrator import OrchestratorResult
+    from data.pipelines.rfp_intake.agents.synthesizer import (
+        ROUTING_NEXT_PART2,
+        SynthesizerResult,
+    )
+    from data.pipelines.rfp_intake.agents.workers import WorkerResult
+    from data.pipelines.rfp_intake.constants import suggested_contact_for
 
     def fake_classify(markdown, metadata=None, *, chat=None):
         return ClassifierResult(
@@ -377,10 +401,39 @@ def test_e2e_seed_pdf_through_upload_and_pipeline_without_stubbing_run_intake(
             }
         )
 
+    def fake_worker(*, department_id, prompt_context, section_refs=None, metadata=None, chat=None):
+        return WorkerResult(
+            department_id=department_id,
+            key_aspects=[f"{department_id} aspect"],
+            open_questions=[],
+            suggested_contact_role=suggested_contact_for(department_id),
+        )
+
+    def fake_synth(*, metadata, worker_results, readability_scores=None, chat=None):
+        return SynthesizerResult.model_validate(
+            {
+                "summary": "RFP from Sunset Bay Resorts",
+                "by_department": [
+                    {
+                        "department": row["department_id"],
+                        "needs": row["key_aspects"],
+                        "contact": row["suggested_contact_role"],
+                    }
+                    for row in worker_results
+                ],
+                "readability_estimate": "moderate",
+                "routing_next": ROUTING_NEXT_PART2,
+            }
+        )
+
     monkeypatch.setattr(
         "data.pipelines.rfp_intake.nodes.classify_document", fake_classify
     )
     monkeypatch.setattr("data.pipelines.rfp_intake.nodes.orchestrate", fake_orch)
+    monkeypatch.setattr(
+        "data.pipelines.rfp_intake.nodes.run_department_worker", fake_worker
+    )
+    monkeypatch.setattr("data.pipelines.rfp_intake.nodes.synthesize", fake_synth)
 
     client, _root = rfp_client_live_pipeline
     seed = _ROOT / "rfp-requests" / "brasaland" / "brasaland-request-1.pdf"
@@ -391,9 +444,11 @@ def test_e2e_seed_pdf_through_upload_and_pipeline_without_stubbing_run_intake(
     assert response.status_code == 202
     ticket_id = response.json()["ticket_id"]
     detail = client.get(f"/rfp/tickets/{ticket_id}").json()
-    assert detail["status"] == "analyzing"
+    assert detail["status"] == "intake_complete"
     assert detail["pipeline_error"] is None
     assert detail["markdown_path"]
+    assert detail["synthesizer_summary"]
+    assert detail["synthesizer_payload"]["routing_next"] == ROUTING_NEXT_PART2
     assert detail["metadata"]["classifier_is_rfp"] is True
     assert set(detail["metadata"]["departments_needed"]) == {
         "marketing",
@@ -403,3 +458,4 @@ def test_e2e_seed_pdf_through_upload_and_pipeline_without_stubbing_run_intake(
     }
     assert len(detail["departments"]) == 4
     assert all(d.get("prompt_context") for d in detail["departments"])
+    assert all(d.get("key_aspects") for d in detail["departments"])

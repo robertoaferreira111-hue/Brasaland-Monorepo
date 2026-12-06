@@ -57,6 +57,15 @@ def graph_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             conn.exec_driver_sql(path.read_text(encoding="utf-8"))
     monkeypatch.setenv("DATABASE_URL", url)
     monkeypatch.setenv("BRASALAND_ROOT", str(tmp_path))
+    for key in (
+        "GENERATION_MODEL",
+        "GENERATION_BASE_URL",
+        "GENERATION_API_KEY",
+        "EMBEDDING_MODEL",
+        "EMBEDDING_BASE_URL",
+        "EMBEDDING_API_KEY",
+    ):
+        monkeypatch.setenv(key, "")
     clear_settings_cache()
     reset_engine()
     reset_rfp_intake_graph()
@@ -79,7 +88,7 @@ def _seed(name: str) -> Ticket:
 
 
 def test_discard_path_never_calls_orchestrator(graph_env, monkeypatch) -> None:
-    calls = {"orchestrate": 0}
+    calls = {"orchestrate": 0, "worker": 0, "synth": 0}
 
     def fake_classify(markdown, metadata=None, *, chat=None):
         return ClassifierResult(
@@ -93,10 +102,22 @@ def test_discard_path_never_calls_orchestrator(graph_env, monkeypatch) -> None:
         calls["orchestrate"] += 1
         raise AssertionError("orchestrator must not run on discard")
 
+    def fake_worker(*_a, **_k):
+        calls["worker"] += 1
+        raise AssertionError("workers must not run on discard")
+
+    def fake_synth(*_a, **_k):
+        calls["synth"] += 1
+        raise AssertionError("synthesizer must not run on discard")
+
     monkeypatch.setattr(
         "data.pipelines.rfp_intake.nodes.classify_document", fake_classify
     )
     monkeypatch.setattr("data.pipelines.rfp_intake.nodes.orchestrate", fake_orch)
+    monkeypatch.setattr(
+        "data.pipelines.rfp_intake.nodes.run_department_worker", fake_worker
+    )
+    monkeypatch.setattr("data.pipelines.rfp_intake.nodes.synthesize", fake_synth)
 
     ticket = _seed("brasaland-request-3.pdf")
     process_intake(ticket.ticket_id)
@@ -119,12 +140,19 @@ def test_discard_path_never_calls_orchestrator(graph_env, monkeypatch) -> None:
     assert loaded.discarded_at is not None
     assert meta.classifier_is_rfp is False
     assert sections == []
-    assert calls["orchestrate"] == 0
+    assert calls == {"orchestrate": 0, "worker": 0, "synth": 0}
 
 
-def test_accept_path_runs_orchestrator_and_stays_analyzing(
+def test_accept_path_runs_workers_synthesizer_and_completes_intake(
     graph_env, monkeypatch
 ) -> None:
+    from data.pipelines.rfp_intake.agents.synthesizer import (
+        ROUTING_NEXT_PART2,
+        SynthesizerResult,
+    )
+    from data.pipelines.rfp_intake.agents.workers import WorkerResult
+    from data.pipelines.rfp_intake.constants import suggested_contact_for
+
     def fake_classify(markdown, metadata=None, *, chat=None):
         return ClassifierResult(
             is_rfp=True,
@@ -134,7 +162,6 @@ def test_accept_path_runs_orchestrator_and_stays_analyzing(
         )
 
     def fake_orch(markdown, metadata=None, *, classifier_hint=None, chat=None):
-        # Use a substring known to exist after MarkItDown on seed 1.
         needle = "Sunset Bay Resorts"
         assert needle in markdown
         return OrchestratorResult.model_validate(
@@ -155,10 +182,39 @@ def test_accept_path_runs_orchestrator_and_stays_analyzing(
             }
         )
 
+    def fake_worker(*, department_id, prompt_context, section_refs=None, metadata=None, chat=None):
+        return WorkerResult(
+            department_id=department_id,
+            key_aspects=[f"{department_id} aspect"],
+            open_questions=[],
+            suggested_contact_role=suggested_contact_for(department_id),
+        )
+
+    def fake_synth(*, metadata, worker_results, readability_scores=None, chat=None):
+        return SynthesizerResult.model_validate(
+            {
+                "summary": "RFP from Sunset Bay — due September 2, 2026",
+                "by_department": [
+                    {
+                        "department": row["department_id"],
+                        "needs": row["key_aspects"],
+                        "contact": row["suggested_contact_role"],
+                    }
+                    for row in worker_results
+                ],
+                "readability_estimate": "moderate",
+                "routing_next": ROUTING_NEXT_PART2,
+            }
+        )
+
     monkeypatch.setattr(
         "data.pipelines.rfp_intake.nodes.classify_document", fake_classify
     )
     monkeypatch.setattr("data.pipelines.rfp_intake.nodes.orchestrate", fake_orch)
+    monkeypatch.setattr(
+        "data.pipelines.rfp_intake.nodes.run_department_worker", fake_worker
+    )
+    monkeypatch.setattr("data.pipelines.rfp_intake.nodes.synthesize", fake_synth)
 
     ticket = _seed("brasaland-request-1.pdf")
     process_intake(ticket.ticket_id)
@@ -177,7 +233,11 @@ def test_accept_path_runs_orchestrator_and_stays_analyzing(
                 )
             ).all()
         )
-    assert loaded.status == "analyzing"
+    assert loaded.status == "intake_complete"
+    assert loaded.intake_complete_at is not None
+    assert loaded.synthesizer_summary
+    assert loaded.synthesizer_payload["ticket_id"] == str(ticket.ticket_id)
+    assert loaded.synthesizer_payload["routing_next"] == ROUTING_NEXT_PART2
     assert meta.classifier_is_rfp is True
     assert set(meta.departments_needed or []) == {
         "marketing",
@@ -185,7 +245,5 @@ def test_accept_path_runs_orchestrator_and_stays_analyzing(
         "procurement",
         "training",
     }
-    assert meta.routing_notes is not None
-    assert "only_in_orchestrator" in meta.routing_notes
     assert len(sections) == 4
-    assert all(s.prompt_context for s in sections)
+    assert all(s.key_aspects for s in sections)

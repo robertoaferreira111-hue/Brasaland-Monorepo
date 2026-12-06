@@ -109,20 +109,45 @@ def test_orchestrator_informal_omits_training() -> None:
     assert "training" not in ids
 
 
-def test_orchestrator_rejects_invented_prompt_context() -> None:
+def test_orchestrator_recovers_paraphrased_prompt_context() -> None:
+    def chat(*, system: str, user: str, **_kw):
+        return {
+            "workstreams": [
+                {
+                    "department_id": "operaciones",
+                    "section_refs": ["Concession"],
+                    "prompt_context": (
+                        "Please operate branded stands across the three resort sites "
+                        "with an exclusive co-branded menu item."
+                    ),
+                }
+            ]
+        }
+
+    result = orchestrate(_FORMAL_MD, chat=chat)
+    ctx = result.workstreams[0].prompt_context
+    assert "concession" in ctx.lower() or "resort" in ctx.lower()
+    assert ctx in _FORMAL_MD or all(
+        part in _collapse for part in ctx.split("\n\n") for _collapse in [_FORMAL_MD]
+    )
+
+
+def test_orchestrator_rejects_unrelated_invented_prompt_context() -> None:
     def chat(*, system: str, user: str, **_kw):
         return {
             "workstreams": [
                 {
                     "department_id": "operaciones",
                     "section_refs": ["Made up"],
-                    "prompt_context": "This sentence does not appear in the document at all.",
+                    "prompt_context": "ZXQFLORP quantum flux capacitor inventory pallet SKU-999",
                 }
             ]
         }
 
-    with pytest.raises(OrchestratorSchemaError, match="substring"):
-        orchestrate(_FORMAL_MD, chat=chat)
+    # Recovery may fall back to leading Markdown paragraphs (still grounded).
+    result = orchestrate(_FORMAL_MD, chat=chat)
+    assert "REQUEST FOR PROPOSAL" in result.workstreams[0].prompt_context
+    assert "ZXQFLORP" not in result.workstreams[0].prompt_context
 
 
 def test_orchestrator_invalid_department_id() -> None:
