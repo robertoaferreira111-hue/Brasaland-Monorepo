@@ -49,6 +49,14 @@ class Ticket(SQLModel, table=True):
         default=None,
         sa_column=Column(JSONB, nullable=True),
     )
+    # Crash surface for background intake (Part 1): status stays analyzing.
+    pipeline_error: str | None = Field(
+        default=None, sa_column=Column(Text, nullable=True)
+    )
+    pipeline_failed_at: datetime | None = Field(
+        default=None,
+        sa_column=Column(DateTime(timezone=True), nullable=True),
+    )
     created_at: datetime = Field(
         default_factory=_utcnow,
         sa_column=Column(DateTime(timezone=True), nullable=False),

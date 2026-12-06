@@ -18,3 +18,5 @@ services/api/data/*.json
 .prefect-local/
 data/eval/*.json
 !data/eval/test-queries.json
+# Runtime RFP PDF uploads (API stores under data/raw/rfp/).
+data/raw/rfp/
