@@ -226,10 +226,11 @@ def orchestrator_node(state: RfpIntakeState) -> dict[str, Any]:
 def workers_node(state: RfpIntakeState) -> dict[str, Any]:
     """Run applicable department workers in parallel; persist key_aspects.
 
-    Partial-failure policy: a single worker crash does not abort siblings.
-    Successful departments are persisted; failures are recorded for the
-    synthesizer. If every worker fails, raise so the ticket stays analyzing
-    with ``pipeline_error``.
+    Partial-failure policy (deliberate): siblings still run and successful
+    ``department_sections`` are kept, but **any** worker failure after retries
+    raises so the ticket stays ``analyzing`` with ``pipeline_error`` naming the
+    failed departments. ``intake_complete`` is never set on incomplete data —
+    Marketing must not get a handoff that silently omits a required department.
     """
     ticket_id = _ticket_id(state)
     metadata = state.get("metadata") or {}
@@ -262,16 +263,9 @@ def workers_node(state: RfpIntakeState) -> dict[str, Any]:
                     }
                 )
 
-    if not results:
-        detail = "; ".join(
-            f"{row['department_id']}={row['error']}" for row in failures
-        )
-        raise RuntimeError(f"all department workers failed: {detail}")
-
     # Stable order matching workstreams.
     order = {ws["department_id"]: i for i, ws in enumerate(workstreams)}
     results.sort(key=lambda row: order.get(row["department_id"], 99))
-    contradictions = find_worker_contradictions(results)
 
     when = _utcnow()
     with session() as db:
@@ -283,13 +277,7 @@ def workers_node(state: RfpIntakeState) -> dict[str, Any]:
                 )
             ).one()
             section.key_aspects = list(row.get("key_aspects") or [])
-            open_qs = list(row.get("open_questions") or [])
-            if contradictions:
-                open_qs = [
-                    *open_qs,
-                    "Cross-worker contradiction surfaced; see synthesizer_payload.contradictions",
-                ]
-            section.open_questions = open_qs
+            section.open_questions = list(row.get("open_questions") or [])
             section.suggested_contact_role = row.get("suggested_contact_role")
             db.add(section)
         ticket = db.exec(select(Ticket).where(Ticket.ticket_id == ticket_id)).one()
@@ -297,43 +285,77 @@ def workers_node(state: RfpIntakeState) -> dict[str, Any]:
         db.add(ticket)
         db.commit()
 
+    if failures:
+        failed_ids = ", ".join(sorted(row["department_id"] for row in failures))
+        detail = "; ".join(
+            f"{row['department_id']}={row['error']}" for row in failures
+        )
+        raise RuntimeError(
+            f"department workers failed [{failed_ids}]: {detail}"
+        )
+
+    contradictions = find_worker_contradictions(results)
+    if contradictions:
+        with session() as db:
+            for row in results:
+                section = db.exec(
+                    select(DepartmentSection).where(
+                        DepartmentSection.ticket_id == ticket_id,
+                        DepartmentSection.department_id == row["department_id"],
+                    )
+                ).one()
+                open_qs = list(section.open_questions or [])
+                note = (
+                    "Cross-worker contradiction surfaced; see "
+                    "synthesizer_payload.contradictions"
+                )
+                if note not in open_qs:
+                    open_qs.append(note)
+                section.open_questions = open_qs
+                db.add(section)
+            db.commit()
+
     return {
         "worker_results": results,
-        "worker_failures": failures,
+        "worker_failures": [],
         "contradictions": contradictions,
         "route": "synthesizer",
     }
 
 
 def synthesizer_node(state: RfpIntakeState) -> dict[str, Any]:
-    """Sales brief + Part 2 routing handoff; set intake_complete."""
+    """Marketing brief + Part 2 routing handoff; set intake_complete."""
     ticket_id = _ticket_id(state)
     metadata = state.get("metadata") or {}
     worker_results = list(state.get("worker_results") or [])
-    worker_failures = list(state.get("worker_failures") or [])
     contradictions = list(state.get("contradictions") or [])
+    if not contradictions:
+        contradictions = find_worker_contradictions(worker_results)
     readability = metadata.get("readability_scores")
 
-    synth_meta = {
-        **metadata,
-        "worker_failures": worker_failures,
-        "contradictions": contradictions,
-    }
-    result = synthesize(
-        metadata=synth_meta,
-        worker_results=worker_results,
-        readability_scores=readability,
-    )
     when = _utcnow()
     with session() as db:
         meta = db.exec(
             select(RfpMetadata).where(RfpMetadata.ticket_id == ticket_id)
         ).one()
+        synth_meta = {
+            **metadata,
+            "contradictions": contradictions,
+            "classifier_confidence": meta.classifier_confidence,
+            "client_name": meta.client_name or metadata.get("client_name"),
+            "deadline": meta.deadline or metadata.get("deadline"),
+        }
+        result = synthesize(
+            metadata=synth_meta,
+            worker_results=worker_results,
+            readability_scores=readability or meta.readability_scores,
+            contradictions=contradictions,
+        )
         payload = routing_payload(
             ticket_id=ticket_id,
             result=result,
             departments_needed=list(meta.departments_needed or []),
-            worker_failures=worker_failures,
+            classifier_confidence=meta.classifier_confidence,
             contradictions=contradictions,
         )
         ticket = db.exec(select(Ticket).where(Ticket.ticket_id == ticket_id)).one()

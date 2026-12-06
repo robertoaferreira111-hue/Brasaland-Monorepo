@@ -154,7 +154,7 @@ def _mock_accept_all_four(monkeypatch: pytest.MonkeyPatch) -> None:
             suggested_contact_role=suggested_contact_for(department_id),
         )
 
-    def fake_synth(*, metadata, worker_results, readability_scores=None, chat=None):
+    def fake_synth(*, metadata, worker_results, readability_scores=None, chat=None, **_kw):
         return SynthesizerResult.model_validate(
             {
                 "summary": "RFP from Sunset Bay Resorts",
@@ -162,6 +162,7 @@ def _mock_accept_all_four(monkeypatch: pytest.MonkeyPatch) -> None:
                     {
                         "department": row["department_id"],
                         "needs": row["key_aspects"],
+                        "open_questions": row.get("open_questions") or [],
                         "contact": row["suggested_contact_role"],
                     }
                     for row in worker_results

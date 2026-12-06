@@ -6,11 +6,18 @@ Never invents volumes, budgets, or other figures. Missing facts go in
 
 from __future__ import annotations
 
+import time
 from typing import Any, Callable
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from ...constants import assert_department_id, suggested_contact_for
+from ...constants import (
+    DEPARTMENTS,
+    WORKER_MAX_ATTEMPTS,
+    WORKER_RETRY_DELAY_SECONDS,
+    assert_department_id,
+    suggested_contact_for,
+)
 from ...llm import chat_json
 
 ChatFn = Callable[..., dict[str, Any]]
@@ -35,10 +42,13 @@ class WorkerSchemaError(ValueError):
 
 
 def _system_for(department_id: str) -> str:
+    dept = DEPARTMENTS[department_id]
     contact = suggested_contact_for(department_id)
     return (
-        f"You are the Brasaland {department_id} department worker. "
-        "Analyze only the provided shared metadata and department extract. "
+        f"You are the Brasaland {department_id} department worker "
+        f"({dept.name}). Focus: {dept.role} "
+        "Analyze only the provided shared metadata and this department's "
+        "extract — ignore other departments' concerns. "
         "Reply with one JSON object:\n"
         '{"department_id":"'
         + department_id
@@ -48,8 +58,8 @@ def _system_for(department_id: str) -> str:
         + '"}\n'
         "Rules: department_id must be exactly that id. "
         "key_aspects are facts grounded in the extract/metadata. "
-        "If a volume, budget, headcount, or other figure is absent, put a clear "
-        "question in open_questions and NEVER invent the number. "
+        "If a volume, budget, headcount, diner count, or date is absent, put a "
+        "clear question in open_questions and NEVER invent the number. "
         "suggested_contact_role must match the BRIEFING owner line provided."
     )
 
@@ -73,10 +83,25 @@ def run_department_worker(
         f"# Department extract (from Markdown)\n{prompt_context}\n",
     ]
     call = chat or chat_json
-    try:
-        raw = call(system=_system_for(dept), user="".join(user_parts))
-    except Exception as exc:  # noqa: BLE001
-        raise WorkerSchemaError(f"worker model call failed ({dept}): {exc}") from exc
+    user = "".join(user_parts)
+    last_error: Exception | None = None
+    raw: dict[str, Any] | None = None
+    for attempt in range(1, WORKER_MAX_ATTEMPTS + 1):
+        try:
+            raw = call(system=_system_for(dept), user=user)
+            break
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+            if attempt >= WORKER_MAX_ATTEMPTS:
+                raise WorkerSchemaError(
+                    f"worker model call failed ({dept}) after "
+                    f"{WORKER_MAX_ATTEMPTS} attempts: {exc}"
+                ) from exc
+            time.sleep(WORKER_RETRY_DELAY_SECONDS * attempt)
+    if raw is None:
+        raise WorkerSchemaError(
+            f"worker model call failed ({dept}): {last_error}"
+        )
     try:
         result = WorkerResult.model_validate(raw)
     except ValidationError as exc:
@@ -85,9 +110,8 @@ def run_department_worker(
         raise WorkerSchemaError(
             f"worker returned department_id {result.department_id!r}, expected {dept!r}"
         )
-    # Normalize contact to BRIEFING owner when model drifts.
-    if not result.suggested_contact_role.strip():
-        result = result.model_copy(
-            update={"suggested_contact_role": suggested_contact_for(dept)}
-        )
+    # Always pin contact to BRIEFING owner (model must not invent contacts).
+    result = result.model_copy(
+        update={"suggested_contact_role": suggested_contact_for(dept)}
+    )
     return result

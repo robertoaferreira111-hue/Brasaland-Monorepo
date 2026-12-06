@@ -68,3 +68,53 @@ def test_worker_schema_violation() -> None:
             prompt_context="menú estándar",
             chat=chat,
         )
+
+
+def test_worker_sees_only_its_department_context() -> None:
+    """Scoping: marketing worker must not receive operaciones extract text."""
+    marketing_ctx = "co-branded signature menu exclusivity for Sunset Bay"
+    operaciones_ctx = "kitchen capacity for 220 covers per resort"
+
+    def chat(*, system: str, user: str, **_kw):
+        assert "marketing" in system
+        assert marketing_ctx in user
+        assert operaciones_ctx not in user
+        assert "Felipe Guerrero" not in user
+        return {
+            "department_id": "marketing",
+            "key_aspects": ["Exclusivity ask"],
+            "open_questions": [],
+            "suggested_contact_role": suggested_contact_for("marketing"),
+        }
+
+    result = run_marketing_worker(
+        prompt_context=marketing_ctx,
+        section_refs=["Brand"],
+        metadata={"client_name": "Sunset Bay"},
+        chat=chat,
+    )
+    assert result.department_id == "marketing"
+    assert "Camila Ospina" in result.suggested_contact_role
+
+
+@pytest.mark.parametrize(
+    "department_id",
+    ["marketing", "operaciones", "procurement", "training"],
+)
+def test_each_department_worker_pins_briefing_contact(department_id: str) -> None:
+    def chat(*, system: str, user: str, **_kw):
+        assert department_id in system
+        assert "NEVER invent" in system or "never invent" in system.lower()
+        return {
+            "department_id": department_id,
+            "key_aspects": ["aspect"],
+            "open_questions": ["volume not stated"],
+            "suggested_contact_role": "Wrong Person",
+        }
+
+    result = run_department_worker(
+        department_id=department_id,
+        prompt_context=f"scoped extract for {department_id}",
+        chat=chat,
+    )
+    assert result.suggested_contact_role == suggested_contact_for(department_id)

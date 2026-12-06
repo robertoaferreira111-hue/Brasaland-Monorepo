@@ -245,6 +245,40 @@ def test_pipeline_failure_surfaces_without_leaving_analyzing(rfp_client, monkeyp
     assert detail["pipeline_error"] is not None
     assert "RuntimeError" in detail["pipeline_error"]
     assert detail["pipeline_failed_at"] is not None
+    # Failures with pipeline_error are not "stalled" (stalled = silent timeout).
+    assert detail["stalled"] is False
+
+
+def test_stalled_when_analyzing_past_threshold_without_error(
+    rfp_client, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import datetime, timedelta, timezone
+
+    from sqlmodel import Session, select
+
+    from data.pipelines.rfp_intake.db import get_engine
+    from data.pipelines.rfp_intake.models import Ticket
+
+    client, _root = rfp_client
+    monkeypatch.setenv("RFP_STALL_THRESHOLD_SECONDS", "60")
+    clear_settings_cache()
+    response = client.post(
+        "/rfp/upload",
+        files={"file": ("stall.pdf", _MIN_PDF, "application/pdf")},
+    )
+    assert response.status_code == 202
+    ticket_id = response.json()["ticket_id"]
+    with Session(get_engine()) as db:
+        ticket = db.exec(select(Ticket).where(Ticket.ticket_id == ticket_id)).one()
+        old = datetime.now(timezone.utc) - timedelta(seconds=120)
+        ticket.analyzing_at = old
+        ticket.updated_at = old
+        ticket.pipeline_error = None
+        db.add(ticket)
+        db.commit()
+    detail = client.get(f"/rfp/tickets/{ticket_id}").json()
+    assert detail["status"] == "analyzing"
+    assert detail["pipeline_error"] is None
     assert detail["stalled"] is True
     listed = client.get("/rfp/tickets").json()
     match = next(item for item in listed["items"] if item["ticket_id"] == ticket_id)
@@ -413,7 +447,7 @@ def test_e2e_seed_pdf_through_upload_and_pipeline_without_stubbing_run_intake(
             suggested_contact_role=suggested_contact_for(department_id),
         )
 
-    def fake_synth(*, metadata, worker_results, readability_scores=None, chat=None):
+    def fake_synth(*, metadata, worker_results, readability_scores=None, chat=None, **_kw):
         return SynthesizerResult.model_validate(
             {
                 "summary": "RFP from Sunset Bay Resorts",
@@ -421,6 +455,7 @@ def test_e2e_seed_pdf_through_upload_and_pipeline_without_stubbing_run_intake(
                     {
                         "department": row["department_id"],
                         "needs": row["key_aspects"],
+                        "open_questions": row.get("open_questions") or [],
                         "contact": row["suggested_contact_role"],
                     }
                     for row in worker_results

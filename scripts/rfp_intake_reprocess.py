@@ -69,9 +69,26 @@ def main(argv: list[str] | None = None) -> int:
 
     with Session(get_engine()) as db:
         ticket = db.exec(select(Ticket).where(Ticket.ticket_id == ticket_id)).one()
+    from datetime import datetime, timezone
+    from data.pipelines.rfp_intake.constants import DEFAULT_STALL_THRESHOLD_SECONDS
+
+    threshold = int(
+        os.environ.get("RFP_STALL_THRESHOLD_SECONDS", DEFAULT_STALL_THRESHOLD_SECONDS)
+    )
+    started = ticket.analyzing_at or ticket.updated_at or ticket.created_at
+    age = 0.0
+    if started is not None:
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=timezone.utc)
+        age = (datetime.now(timezone.utc) - started).total_seconds()
+    stalled = (
+        ticket.status == "analyzing"
+        and not ticket.pipeline_error
+        and age >= threshold
+    )
     print(
         f"reprocessed ticket_id={ticket.ticket_id} status={ticket.status} "
-        f"stalled={bool(ticket.pipeline_error and ticket.status == 'analyzing')}"
+        f"stalled={stalled} has_pipeline_error={bool(ticket.pipeline_error)}"
     )
     if ticket.pipeline_error:
         print(f"pipeline_error={ticket.pipeline_error[:500]}")

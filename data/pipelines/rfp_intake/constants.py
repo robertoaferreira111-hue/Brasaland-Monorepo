@@ -47,6 +47,18 @@ DEPARTMENTS: Final[dict[str, Department]] = {
 
 DEPARTMENT_IDS: Final[frozenset[str]] = frozenset(DEPARTMENTS)
 
+# Classifier borderline: is_rfp=true still proceeds below this, but the
+# synthesizer flags low_classifier_confidence for Marketing.
+CLASSIFIER_BORDERLINE_CONFIDENCE: Final[float] = 0.70
+
+# Worker LLM retries (align with pipeline-style three-attempt convention).
+WORKER_MAX_ATTEMPTS: Final[int] = 3
+WORKER_RETRY_DELAY_SECONDS: Final[float] = 0.5
+
+# Analyzing tickets with no pipeline_error older than this are marked stalled
+# on GET (derived flag; not a status). Override with RFP_STALL_THRESHOLD_SECONDS.
+DEFAULT_STALL_THRESHOLD_SECONDS: Final[int] = 900
+
 # Part 1 only — analyzers and writers must use these.
 PART1_STATUSES: Final[frozenset[str]] = frozenset(
     {

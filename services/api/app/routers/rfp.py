@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import sys
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any
 from uuid import UUID
@@ -37,6 +37,9 @@ _REPO = Path(__file__).resolve().parents[4]
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
+from data.pipelines.rfp_intake.constants import (  # noqa: E402
+    DEFAULT_STALL_THRESHOLD_SECONDS,
+)
 from data.pipelines.rfp_intake.db import get_engine  # noqa: E402
 from data.pipelines.rfp_intake.models import (  # noqa: E402
     DepartmentSection,
@@ -191,9 +194,28 @@ def _validate_pdf(
         raise _bad_request("Unreadable or non-PDF payload")
 
 
+def _stall_threshold_seconds() -> int:
+    try:
+        return int(get_settings().rfp_stall_threshold_seconds)
+    except Exception:  # noqa: BLE001
+        return DEFAULT_STALL_THRESHOLD_SECONDS
+
+
 def _is_stalled(ticket: Ticket) -> bool:
-    """Analyzing with a recorded pipeline_error means the run stalled."""
-    return ticket.status == "analyzing" and bool(ticket.pipeline_error)
+    """Derived flag: analyzing with no error past the stall threshold.
+
+    Tickets with ``pipeline_error`` stay ``analyzing`` but are failure-visible
+    via that field — they are not labeled stalled. No new status values.
+    """
+    if ticket.status != "analyzing" or ticket.pipeline_error:
+        return False
+    started = ticket.analyzing_at or ticket.updated_at or ticket.created_at
+    if started is None:
+        return False
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    age = (datetime.now(timezone.utc) - started).total_seconds()
+    return age >= _stall_threshold_seconds()
 
 
 def _ticket_detail(

@@ -190,7 +190,7 @@ def test_accept_path_runs_workers_synthesizer_and_completes_intake(
             suggested_contact_role=suggested_contact_for(department_id),
         )
 
-    def fake_synth(*, metadata, worker_results, readability_scores=None, chat=None):
+    def fake_synth(*, metadata, worker_results, readability_scores=None, chat=None, **_kw):
         return SynthesizerResult.model_validate(
             {
                 "summary": "RFP from Sunset Bay — due September 2, 2026",
@@ -198,6 +198,7 @@ def test_accept_path_runs_workers_synthesizer_and_completes_intake(
                     {
                         "department": row["department_id"],
                         "needs": row["key_aspects"],
+                        "open_questions": row.get("open_questions") or [],
                         "contact": row["suggested_contact_role"],
                     }
                     for row in worker_results
@@ -238,8 +239,9 @@ def test_accept_path_runs_workers_synthesizer_and_completes_intake(
     assert loaded.synthesizer_summary
     assert loaded.synthesizer_payload["ticket_id"] == str(ticket.ticket_id)
     assert loaded.synthesizer_payload["routing_next"] == ROUTING_NEXT_PART2
-    assert loaded.synthesizer_payload.get("worker_failures") == []
-    assert loaded.synthesizer_payload.get("contradictions") == []
+    assert "contradictions" in loaded.synthesizer_payload
+    assert "low_classifier_confidence" in loaded.synthesizer_payload
+    assert loaded.synthesizer_payload["low_classifier_confidence"] is False
     assert meta.classifier_is_rfp is True
     assert set(meta.departments_needed or []) == {
         "marketing",
@@ -251,15 +253,14 @@ def test_accept_path_runs_workers_synthesizer_and_completes_intake(
     assert all(s.key_aspects for s in sections)
 
 
-def test_partial_worker_failure_still_completes_with_siblings(
+def test_partial_worker_failure_keeps_analyzing_and_names_departments(
     graph_env, monkeypatch
 ) -> None:
-    from data.pipelines.rfp_intake.agents.synthesizer import (
-        ROUTING_NEXT_PART2,
-        SynthesizerResult,
-    )
     from data.pipelines.rfp_intake.agents.workers import WorkerResult
     from data.pipelines.rfp_intake.constants import suggested_contact_for
+    from data.pipelines.rfp_intake.runner import run_intake
+
+    synth_calls = {"n": 0}
 
     def fake_classify(markdown, metadata=None, *, chat=None):
         return ClassifierResult(
@@ -297,23 +298,9 @@ def test_partial_worker_failure_still_completes_with_siblings(
             suggested_contact_role=suggested_contact_for(department_id),
         )
 
-    def fake_synth(*, metadata, worker_results, readability_scores=None, chat=None):
-        assert len(worker_results) == 1
-        assert metadata.get("worker_failures")
-        return SynthesizerResult.model_validate(
-            {
-                "summary": "Partial success brief",
-                "by_department": [
-                    {
-                        "department": "marketing",
-                        "needs": ["ok"],
-                        "contact": suggested_contact_for("marketing"),
-                    }
-                ],
-                "readability_estimate": "moderate",
-                "routing_next": ROUTING_NEXT_PART2,
-            }
-        )
+    def fake_synth(*_a, **_k):
+        synth_calls["n"] += 1
+        raise AssertionError("synthesizer must not run after partial worker failure")
 
     monkeypatch.setattr(
         "data.pipelines.rfp_intake.nodes.classify_document", fake_classify
@@ -325,7 +312,7 @@ def test_partial_worker_failure_still_completes_with_siblings(
     monkeypatch.setattr("data.pipelines.rfp_intake.nodes.synthesize", fake_synth)
 
     ticket = _seed("brasaland-request-1.pdf")
-    process_intake(ticket.ticket_id)
+    run_intake(ticket.ticket_id)
 
     with Session(get_engine()) as db:
         loaded = db.exec(
@@ -338,10 +325,12 @@ def test_partial_worker_failure_still_completes_with_siblings(
                 )
             ).all()
         )
-    assert loaded.status == "intake_complete"
-    assert loaded.pipeline_error is None
-    failures = loaded.synthesizer_payload.get("worker_failures") or []
-    assert any(row["department_id"] == "operaciones" for row in failures)
+    assert loaded.status == "analyzing"
+    assert loaded.intake_complete_at is None
+    assert loaded.synthesizer_payload is None
+    assert loaded.pipeline_error is not None
+    assert "operaciones" in loaded.pipeline_error
+    assert synth_calls["n"] == 0
     marketing = next(s for s in sections if s.department_id == "marketing")
     assert marketing.key_aspects == ["ok"]
 
@@ -386,7 +375,7 @@ def test_idempotent_reprocess_overwrites_prior_complete(graph_env, monkeypatch) 
             suggested_contact_role=suggested_contact_for(department_id),
         )
 
-    def fake_synth(*, metadata, worker_results, readability_scores=None, chat=None):
+    def fake_synth(*, metadata, worker_results, readability_scores=None, chat=None, **_kw):
         return SynthesizerResult.model_validate(
             {
                 "summary": f"summary run {runs['n']}",
@@ -394,6 +383,7 @@ def test_idempotent_reprocess_overwrites_prior_complete(graph_env, monkeypatch) 
                     {
                         "department": "marketing",
                         "needs": worker_results[0]["key_aspects"],
+                        "open_questions": [],
                         "contact": suggested_contact_for("marketing"),
                     }
                 ],
