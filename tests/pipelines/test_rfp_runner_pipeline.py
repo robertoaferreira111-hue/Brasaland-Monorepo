@@ -1,4 +1,4 @@
-"""Postgres-backed Phase 3 runner: convert → metadata → metrics."""
+"""Postgres-backed Phase 4a runner: intake graph with mocked model calls."""
 
 from __future__ import annotations
 
@@ -17,7 +17,10 @@ sys.path.insert(0, str(_ROOT))
 sys.path.insert(0, str(_ROOT / "services" / "api"))
 
 from app.config import clear_settings_cache  # noqa: E402
+from data.pipelines.rfp_intake.agents.classifier import ClassifierResult  # noqa: E402
+from data.pipelines.rfp_intake.agents.orchestrator import OrchestratorResult  # noqa: E402
 from data.pipelines.rfp_intake.db import reset_engine  # noqa: E402
+from data.pipelines.rfp_intake.graph import reset_rfp_intake_graph  # noqa: E402
 from data.pipelines.rfp_intake.models import RfpMetadata, Ticket  # noqa: E402
 from data.pipelines.rfp_intake.runner import process_intake, run_intake  # noqa: E402
 from data.pipelines.rfp_intake.storage import absolute_pdf_path, store_pdf  # noqa: E402
@@ -36,6 +39,12 @@ _MIGRATIONS = (
     / "supabase"
     / "migrations"
     / "20261206200000_rfp_tickets_pipeline_failure.sql",
+    _ROOT
+    / "services"
+    / "api"
+    / "supabase"
+    / "migrations"
+    / "20261206210000_rfp_orchestrator_workstreams.sql",
 )
 _SHARED = {"", "brasaland", "postgres", "template0", "template1"}
 
@@ -62,7 +71,9 @@ def pipeline_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("BRASALAND_ROOT", str(tmp_path))
     clear_settings_cache()
     reset_engine()
+    reset_rfp_intake_graph()
     yield tmp_path, engine
+    reset_rfp_intake_graph()
     clear_settings_cache()
     reset_engine()
     engine.dispose()
@@ -82,8 +93,50 @@ def _seed_ticket(seed_name: str) -> Ticket:
         return ticket
 
 
-def test_process_intake_formal_seed(pipeline_env) -> None:
+def _mock_accept_all_four(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_classify(markdown, metadata=None, *, chat=None):
+        return ClassifierResult(
+            is_rfp=True,
+            confidence=0.95,
+            reason="Formal RFP",
+            detected_departments=[
+                "marketing",
+                "operaciones",
+                "procurement",
+                "training",
+            ],
+        )
+
+    def fake_orch(markdown, metadata=None, *, classifier_hint=None, chat=None):
+        needle = "Sunset Bay Resorts"
+        assert needle in markdown
+        return OrchestratorResult.model_validate(
+            {
+                "workstreams": [
+                    {
+                        "department_id": d,
+                        "section_refs": [d],
+                        "prompt_context": needle,
+                    }
+                    for d in (
+                        "marketing",
+                        "operaciones",
+                        "procurement",
+                        "training",
+                    )
+                ]
+            }
+        )
+
+    monkeypatch.setattr(
+        "data.pipelines.rfp_intake.nodes.classify_document", fake_classify
+    )
+    monkeypatch.setattr("data.pipelines.rfp_intake.nodes.orchestrate", fake_orch)
+
+
+def test_process_intake_formal_seed(pipeline_env, monkeypatch) -> None:
     _root, _engine = pipeline_env
+    _mock_accept_all_four(monkeypatch)
     ticket = _seed_ticket("brasaland-request-1.pdf")
     from data.pipelines.rfp_intake.db import get_engine
 
@@ -100,11 +153,33 @@ def test_process_intake_formal_seed(pipeline_env) -> None:
     assert (Path(os.environ["BRASALAND_ROOT"]) / loaded.markdown_path).is_file()
     assert meta.client_name and "Sunset Bay" in meta.client_name
     assert meta.readability_scores is not None
-    assert meta.classifier_is_rfp is None
+    assert meta.classifier_is_rfp is True
+    assert set(meta.departments_needed or []) == {
+        "marketing",
+        "operaciones",
+        "procurement",
+        "training",
+    }
 
 
-def test_process_intake_invalid_seed_null_metadata(pipeline_env) -> None:
+def test_process_intake_invalid_seed_discarded(pipeline_env, monkeypatch) -> None:
     from data.pipelines.rfp_intake.db import get_engine
+
+    def fake_classify(markdown, metadata=None, *, chat=None):
+        return ClassifierResult(
+            is_rfp=False,
+            confidence=0.92,
+            reason="Franchise curiosity",
+            detected_departments=[],
+        )
+
+    monkeypatch.setattr(
+        "data.pipelines.rfp_intake.nodes.classify_document", fake_classify
+    )
+    monkeypatch.setattr(
+        "data.pipelines.rfp_intake.nodes.orchestrate",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("no orch")),
+    )
 
     ticket = _seed_ticket("brasaland-request-3.pdf")
     process_intake(ticket.ticket_id)
@@ -115,10 +190,12 @@ def test_process_intake_invalid_seed_null_metadata(pipeline_env) -> None:
         loaded = db.exec(
             select(Ticket).where(Ticket.ticket_id == ticket.ticket_id)
         ).one()
-    assert loaded.status == "analyzing"
+    assert loaded.status == "discarded"
+    assert meta.classifier_is_rfp is False
     assert meta.deadline is None
     assert meta.budget_range is None
     assert meta.scope is None
+    assert meta.departments_needed is None
 
 
 def test_run_intake_records_conversion_failure(pipeline_env, monkeypatch) -> None:
@@ -134,3 +211,27 @@ def test_run_intake_records_conversion_failure(pipeline_env, monkeypatch) -> Non
     assert loaded.status == "analyzing"
     assert loaded.pipeline_error is not None
     assert loaded.pipeline_failed_at is not None
+
+
+def test_schema_violating_classifier_surfaces_pipeline_error(
+    pipeline_env, monkeypatch
+) -> None:
+    from data.pipelines.rfp_intake.agents.classifier import ClassifierSchemaError
+    from data.pipelines.rfp_intake.db import get_engine
+
+    def boom(markdown, metadata=None, *, chat=None):
+        raise ClassifierSchemaError("classifier schema violation: bad payload")
+
+    monkeypatch.setattr("data.pipelines.rfp_intake.nodes.classify_document", boom)
+    ticket = _seed_ticket("brasaland-request-1.pdf")
+    run_intake(ticket.ticket_id)
+    with Session(get_engine()) as db:
+        loaded = db.exec(
+            select(Ticket).where(Ticket.ticket_id == ticket.ticket_id)
+        ).one()
+        meta = db.exec(
+            select(RfpMetadata).where(RfpMetadata.ticket_id == ticket.ticket_id)
+        ).one()
+    assert loaded.status == "analyzing"
+    assert "ClassifierSchemaError" in (loaded.pipeline_error or "")
+    assert meta.classifier_is_rfp is None

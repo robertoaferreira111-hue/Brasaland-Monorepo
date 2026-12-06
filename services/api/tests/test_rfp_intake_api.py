@@ -37,6 +37,12 @@ _MIGRATIONS = (
     / "supabase"
     / "migrations"
     / "20261206200000_rfp_tickets_pipeline_failure.sql",
+    _ROOT
+    / "services"
+    / "api"
+    / "supabase"
+    / "migrations"
+    / "20261206210000_rfp_orchestrator_workstreams.sql",
 )
 _SHARED = {"", "brasaland", "postgres", "template0", "template1"}
 _MIN_PDF = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
@@ -272,3 +278,128 @@ def test_upload_rolls_back_pdf_when_ticket_insert_fails(
     assert response.status_code == 500
     rfp_dir = root / "data" / "raw" / "rfp"
     assert list(rfp_dir.glob("*.pdf")) == []
+
+
+@pytest.fixture()
+def rfp_client_live_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Like rfp_client but does NOT stub run_intake (real graph path)."""
+    url = _database_url()
+    _apply_migrations(url)
+    monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.setenv("BRASALAND_ROOT", str(tmp_path))
+    monkeypatch.setenv("JWT_SECRET", "test-secret-key-for-auth-suite-32b")
+    monkeypatch.setenv("RFP_MAX_UPLOAD_BYTES", "1048576")
+    clear_settings_cache()
+    reset_engine()
+    from data.pipelines.rfp_intake.graph import reset_rfp_intake_graph
+
+    reset_rfp_intake_graph()
+    monkeypatch.setattr("app.database.DEFAULT_DB_PATH", tmp_path / "auth.json")
+
+    with TestClient(app) as client:
+        assert (
+            client.post(
+                "/users",
+                json={"email": "rfp-live@brasaland.com", "password": "secret-pass"},
+            ).status_code
+            == 201
+        )
+        login = client.post(
+            "/auth/login",
+            json={"email": "rfp-live@brasaland.com", "password": "secret-pass"},
+        )
+        assert login.status_code == 200
+        client.headers.update(
+            {"Authorization": f"Bearer {login.json()['access_token']}"}
+        )
+        yield client, tmp_path
+
+    reset_rfp_intake_graph()
+    clear_settings_cache()
+    reset_engine()
+
+
+def test_garbage_pdf_records_pipeline_error_without_stubbing_run_intake(
+    rfp_client_live_pipeline,
+):
+    """Real run_intake: unreadable conversion fails; status stays analyzing."""
+    client, _root = rfp_client_live_pipeline
+    response = client.post(
+        "/rfp/upload",
+        files={"file": ("garbage.pdf", _MIN_PDF, "application/pdf")},
+    )
+    assert response.status_code == 202
+    ticket_id = response.json()["ticket_id"]
+    detail = client.get(f"/rfp/tickets/{ticket_id}").json()
+    assert detail["status"] == "analyzing"
+    assert detail["pipeline_error"] is not None
+    assert detail["pipeline_failed_at"] is not None
+
+
+def test_e2e_seed_pdf_through_upload_and_pipeline_without_stubbing_run_intake(
+    rfp_client_live_pipeline, monkeypatch: pytest.MonkeyPatch
+):
+    """Real seed + real run_intake; only classifier/orchestrator LLM calls mocked."""
+    from data.pipelines.rfp_intake.agents.classifier import ClassifierResult
+    from data.pipelines.rfp_intake.agents.orchestrator import OrchestratorResult
+
+    def fake_classify(markdown, metadata=None, *, chat=None):
+        return ClassifierResult(
+            is_rfp=True,
+            confidence=0.95,
+            reason="Formal RFP",
+            detected_departments=[
+                "marketing",
+                "operaciones",
+                "procurement",
+                "training",
+            ],
+        )
+
+    def fake_orch(markdown, metadata=None, *, classifier_hint=None, chat=None):
+        needle = "Sunset Bay Resorts"
+        assert needle in markdown
+        return OrchestratorResult.model_validate(
+            {
+                "workstreams": [
+                    {
+                        "department_id": d,
+                        "section_refs": [d],
+                        "prompt_context": needle,
+                    }
+                    for d in (
+                        "marketing",
+                        "operaciones",
+                        "procurement",
+                        "training",
+                    )
+                ]
+            }
+        )
+
+    monkeypatch.setattr(
+        "data.pipelines.rfp_intake.nodes.classify_document", fake_classify
+    )
+    monkeypatch.setattr("data.pipelines.rfp_intake.nodes.orchestrate", fake_orch)
+
+    client, _root = rfp_client_live_pipeline
+    seed = _ROOT / "rfp-requests" / "brasaland" / "brasaland-request-1.pdf"
+    response = client.post(
+        "/rfp/upload",
+        files={"file": ("brasaland-request-1.pdf", seed.read_bytes(), "application/pdf")},
+    )
+    assert response.status_code == 202
+    ticket_id = response.json()["ticket_id"]
+    detail = client.get(f"/rfp/tickets/{ticket_id}").json()
+    assert detail["status"] == "analyzing"
+    assert detail["pipeline_error"] is None
+    assert detail["markdown_path"]
+    assert detail["metadata"]["classifier_is_rfp"] is True
+    assert set(detail["metadata"]["departments_needed"]) == {
+        "marketing",
+        "operaciones",
+        "procurement",
+        "training",
+    }
+    assert len(detail["departments"]) == 4
+    assert all(d.get("prompt_context") for d in detail["departments"])

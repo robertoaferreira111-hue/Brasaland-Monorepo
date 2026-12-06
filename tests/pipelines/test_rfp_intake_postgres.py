@@ -44,6 +44,12 @@ _MIGRATIONS = (
     / "supabase"
     / "migrations"
     / "20261206200000_rfp_tickets_pipeline_failure.sql",
+    _ROOT
+    / "services"
+    / "api"
+    / "supabase"
+    / "migrations"
+    / "20261206210000_rfp_orchestrator_workstreams.sql",
 )
 _SHARED = {"", "brasaland", "postgres", "template0", "template1"}
 
