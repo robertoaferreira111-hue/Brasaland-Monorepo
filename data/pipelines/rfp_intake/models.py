@@ -166,6 +166,11 @@ class RfpMetadata(SQLModel, table=True):
         default=None,
         sa_column=Column(JSONB, nullable=True),
     )
+    # Orchestrator vs classifier routing audit (Phase 4a).
+    routing_notes: dict[str, Any] | None = Field(
+        default=None,
+        sa_column=Column(JSONB, nullable=True),
+    )
 
     @classmethod
     def create(cls, **data: Any) -> Self:
@@ -206,6 +211,14 @@ class DepartmentSection(SQLModel, table=True):
         sa_column=Column(JSONB, nullable=False),
     )
     suggested_contact_role: str | None = Field(
+        default=None, sa_column=Column(Text, nullable=True)
+    )
+    # Orchestrator-scoped worker input (Phase 4a); key_aspects filled in 4b.
+    section_refs: list[str] = Field(
+        default_factory=list,
+        sa_column=Column(JSONB, nullable=False),
+    )
+    prompt_context: str | None = Field(
         default=None, sa_column=Column(Text, nullable=True)
     )
     # Parts 2–3 (BRIEFING §2.3); unused by Part 1 writers.
