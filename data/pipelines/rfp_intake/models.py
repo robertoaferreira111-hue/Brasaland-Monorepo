@@ -121,13 +121,19 @@ class Ticket(SQLModel, table=True):
         return data
 
     def set_part1_status(self, status: str, *, at: datetime | None = None) -> None:
-        """Transition using Part 1 statuses only."""
+        """Transition using Part 1 statuses only.
+
+        Re-entry to ``analyzing`` (idempotent reprocess) clears prior terminal
+        timestamps so GET / tickets reflect an in-flight run.
+        """
         assert_part1_status(status)
         when = at or _utcnow()
         self.status = status
         self.updated_at = when
         if status == "analyzing":
             self.analyzing_at = when
+            self.discarded_at = None
+            self.intake_complete_at = None
         elif status == "discarded":
             self.discarded_at = when
         elif status == "intake_complete":

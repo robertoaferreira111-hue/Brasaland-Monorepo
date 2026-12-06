@@ -84,11 +84,17 @@ def test_routing_payload_includes_ticket_id() -> None:
         }
     )
     payload = routing_payload(
-        ticket_id=tid, result=result, departments_needed=["marketing"]
+        ticket_id=tid,
+        result=result,
+        departments_needed=["marketing"],
+        worker_failures=[{"department_id": "training", "error": "boom"}],
+        contradictions=[{"trigger": "cross_worker_money_mismatch"}],
     )
     assert payload["ticket_id"] == str(tid)
     assert payload["part1_status"] == "intake_complete"
     assert payload["routing_next"] == ROUTING_NEXT_PART2
+    assert payload["worker_failures"][0]["department_id"] == "training"
+    assert payload["contradictions"][0]["trigger"] == "cross_worker_money_mismatch"
 
 
 def test_synthesizer_schema_violation() -> None:

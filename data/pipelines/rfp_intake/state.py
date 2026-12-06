@@ -13,5 +13,7 @@ class RfpIntakeState(TypedDict, total=False):
     classifier: dict[str, Any]
     workstreams: list[dict[str, Any]]
     worker_results: list[dict[str, Any]]
+    worker_failures: list[dict[str, Any]]
+    contradictions: list[dict[str, Any]]
     synthesizer: dict[str, Any]
     route: str  # "orchestrator" | "end"

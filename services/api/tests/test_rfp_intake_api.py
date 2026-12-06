@@ -245,6 +245,10 @@ def test_pipeline_failure_surfaces_without_leaving_analyzing(rfp_client, monkeyp
     assert detail["pipeline_error"] is not None
     assert "RuntimeError" in detail["pipeline_error"]
     assert detail["pipeline_failed_at"] is not None
+    assert detail["stalled"] is True
+    listed = client.get("/rfp/tickets").json()
+    match = next(item for item in listed["items"] if item["ticket_id"] == ticket_id)
+    assert match["stalled"] is True
 
 
 def test_concurrent_uploads_are_independent(rfp_client):

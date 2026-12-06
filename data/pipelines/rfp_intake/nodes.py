@@ -18,6 +18,7 @@ from .agents.orchestrator import (
 from .agents.synthesizer import routing_payload, synthesize
 from .agents.workers import run_department_worker
 from .constants import suggested_contact_for
+from .contradictions import find_worker_contradictions
 from .convert import ConversionError, convert_ticket_pdf
 from .db import session
 from .metadata import extract_metadata
@@ -43,6 +44,16 @@ def intake_processing(state: RfpIntakeState) -> dict[str, Any]:
         ticket = db.exec(select(Ticket).where(Ticket.ticket_id == ticket_id)).first()
         if ticket is None:
             raise LookupError(f"ticket {ticket_id} not found")
+        # Idempotent re-entry: clear prior terminal/error state before rebuild.
+        if ticket.status in {"intake_complete", "discarded"}:
+            ticket.set_part1_status("analyzing")
+        ticket.pipeline_error = None
+        ticket.pipeline_failed_at = None
+        ticket.synthesizer_summary = None
+        ticket.synthesizer_payload = None
+        ticket.updated_at = _utcnow()
+        db.add(ticket)
+        db.commit()
         pdf_path = repo_root() / ticket.raw_pdf_path
         if not pdf_path.is_file():
             pdf_path = absolute_pdf_path(ticket_id)
@@ -213,7 +224,13 @@ def orchestrator_node(state: RfpIntakeState) -> dict[str, Any]:
 
 
 def workers_node(state: RfpIntakeState) -> dict[str, Any]:
-    """Run applicable department workers in parallel; persist key_aspects."""
+    """Run applicable department workers in parallel; persist key_aspects.
+
+    Partial-failure policy: a single worker crash does not abort siblings.
+    Successful departments are persisted; failures are recorded for the
+    synthesizer. If every worker fails, raise so the ticket stays analyzing
+    with ``pipeline_error``.
+    """
     ticket_id = _ticket_id(state)
     metadata = state.get("metadata") or {}
     workstreams = list(state.get("workstreams") or [])
@@ -230,14 +247,31 @@ def workers_node(state: RfpIntakeState) -> dict[str, Any]:
         return result.model_dump()
 
     results: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=max(1, len(workstreams))) as pool:
         futures = {pool.submit(_one, ws): ws["department_id"] for ws in workstreams}
         for future in as_completed(futures):
-            results.append(future.result())
+            dept = futures[future]
+            try:
+                results.append(future.result())
+            except Exception as exc:  # noqa: BLE001 — isolate sibling workers
+                failures.append(
+                    {
+                        "department_id": dept,
+                        "error": f"{type(exc).__name__}: {exc}"[:1000],
+                    }
+                )
+
+    if not results:
+        detail = "; ".join(
+            f"{row['department_id']}={row['error']}" for row in failures
+        )
+        raise RuntimeError(f"all department workers failed: {detail}")
 
     # Stable order matching workstreams.
     order = {ws["department_id"]: i for i, ws in enumerate(workstreams)}
     results.sort(key=lambda row: order.get(row["department_id"], 99))
+    contradictions = find_worker_contradictions(results)
 
     when = _utcnow()
     with session() as db:
@@ -249,7 +283,13 @@ def workers_node(state: RfpIntakeState) -> dict[str, Any]:
                 )
             ).one()
             section.key_aspects = list(row.get("key_aspects") or [])
-            section.open_questions = list(row.get("open_questions") or [])
+            open_qs = list(row.get("open_questions") or [])
+            if contradictions:
+                open_qs = [
+                    *open_qs,
+                    "Cross-worker contradiction surfaced; see synthesizer_payload.contradictions",
+                ]
+            section.open_questions = open_qs
             section.suggested_contact_role = row.get("suggested_contact_role")
             db.add(section)
         ticket = db.exec(select(Ticket).where(Ticket.ticket_id == ticket_id)).one()
@@ -257,7 +297,12 @@ def workers_node(state: RfpIntakeState) -> dict[str, Any]:
         db.add(ticket)
         db.commit()
 
-    return {"worker_results": results, "route": "synthesizer"}
+    return {
+        "worker_results": results,
+        "worker_failures": failures,
+        "contradictions": contradictions,
+        "route": "synthesizer",
+    }
 
 
 def synthesizer_node(state: RfpIntakeState) -> dict[str, Any]:
@@ -265,10 +310,17 @@ def synthesizer_node(state: RfpIntakeState) -> dict[str, Any]:
     ticket_id = _ticket_id(state)
     metadata = state.get("metadata") or {}
     worker_results = list(state.get("worker_results") or [])
+    worker_failures = list(state.get("worker_failures") or [])
+    contradictions = list(state.get("contradictions") or [])
     readability = metadata.get("readability_scores")
 
+    synth_meta = {
+        **metadata,
+        "worker_failures": worker_failures,
+        "contradictions": contradictions,
+    }
     result = synthesize(
-        metadata=metadata,
+        metadata=synth_meta,
         worker_results=worker_results,
         readability_scores=readability,
     )
@@ -281,10 +333,14 @@ def synthesizer_node(state: RfpIntakeState) -> dict[str, Any]:
             ticket_id=ticket_id,
             result=result,
             departments_needed=list(meta.departments_needed or []),
+            worker_failures=worker_failures,
+            contradictions=contradictions,
         )
         ticket = db.exec(select(Ticket).where(Ticket.ticket_id == ticket_id)).one()
         ticket.synthesizer_summary = result.summary
         ticket.synthesizer_payload = payload
+        ticket.pipeline_error = None
+        ticket.pipeline_failed_at = None
         ticket.set_part1_status("intake_complete", at=when)
         db.add(ticket)
         db.commit()

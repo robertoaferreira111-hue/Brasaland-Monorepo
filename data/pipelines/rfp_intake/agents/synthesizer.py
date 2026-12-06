@@ -118,6 +118,8 @@ def routing_payload(
     ticket_id: UUID,
     result: SynthesizerResult,
     departments_needed: list[str] | None = None,
+    worker_failures: list[dict[str, Any]] | None = None,
+    contradictions: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Idempotent Part 2 handoff body stored on the ticket."""
     return {
@@ -128,4 +130,6 @@ def routing_payload(
         "readability_estimate": result.readability_estimate,
         "departments_needed": list(departments_needed or []),
         "part1_status": "intake_complete",
+        "worker_failures": list(worker_failures or []),
+        "contradictions": list(contradictions or []),
     }

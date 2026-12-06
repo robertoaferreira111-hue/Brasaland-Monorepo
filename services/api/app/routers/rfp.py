@@ -109,6 +109,7 @@ class TicketDetail(BaseModel):
     synthesizer_payload: dict[str, Any] | None = None
     pipeline_error: str | None = None
     pipeline_failed_at: datetime | None = None
+    stalled: bool = False
     created_at: datetime
     updated_at: datetime
     analyzing_at: datetime | None = None
@@ -128,6 +129,7 @@ class TicketListItem(BaseModel):
     updated_at: datetime
     pipeline_error: str | None = None
     pipeline_failed_at: datetime | None = None
+    stalled: bool = False
 
 
 class TicketListResponse(BaseModel):
@@ -189,6 +191,11 @@ def _validate_pdf(
         raise _bad_request("Unreadable or non-PDF payload")
 
 
+def _is_stalled(ticket: Ticket) -> bool:
+    """Analyzing with a recorded pipeline_error means the run stalled."""
+    return ticket.status == "analyzing" and bool(ticket.pipeline_error)
+
+
 def _ticket_detail(
     ticket: Ticket,
     meta: RfpMetadata | None,
@@ -221,6 +228,7 @@ def _ticket_detail(
         synthesizer_payload=ticket.synthesizer_payload,
         pipeline_error=ticket.pipeline_error,
         pipeline_failed_at=ticket.pipeline_failed_at,
+        stalled=_is_stalled(ticket),
         created_at=ticket.created_at,
         updated_at=ticket.updated_at,
         analyzing_at=ticket.analyzing_at,
@@ -347,6 +355,7 @@ def list_tickets(
                 updated_at=row.updated_at,
                 pipeline_error=row.pipeline_error,
                 pipeline_failed_at=row.pipeline_failed_at,
+                stalled=_is_stalled(row),
             )
             for row in rows
         ],

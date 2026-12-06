@@ -238,6 +238,8 @@ def test_accept_path_runs_workers_synthesizer_and_completes_intake(
     assert loaded.synthesizer_summary
     assert loaded.synthesizer_payload["ticket_id"] == str(ticket.ticket_id)
     assert loaded.synthesizer_payload["routing_next"] == ROUTING_NEXT_PART2
+    assert loaded.synthesizer_payload.get("worker_failures") == []
+    assert loaded.synthesizer_payload.get("contradictions") == []
     assert meta.classifier_is_rfp is True
     assert set(meta.departments_needed or []) == {
         "marketing",
@@ -247,3 +249,185 @@ def test_accept_path_runs_workers_synthesizer_and_completes_intake(
     }
     assert len(sections) == 4
     assert all(s.key_aspects for s in sections)
+
+
+def test_partial_worker_failure_still_completes_with_siblings(
+    graph_env, monkeypatch
+) -> None:
+    from data.pipelines.rfp_intake.agents.synthesizer import (
+        ROUTING_NEXT_PART2,
+        SynthesizerResult,
+    )
+    from data.pipelines.rfp_intake.agents.workers import WorkerResult
+    from data.pipelines.rfp_intake.constants import suggested_contact_for
+
+    def fake_classify(markdown, metadata=None, *, chat=None):
+        return ClassifierResult(
+            is_rfp=True,
+            confidence=0.9,
+            reason="RFP",
+            detected_departments=["marketing", "operaciones"],
+        )
+
+    def fake_orch(markdown, metadata=None, *, classifier_hint=None, chat=None):
+        return OrchestratorResult.model_validate(
+            {
+                "workstreams": [
+                    {
+                        "department_id": "marketing",
+                        "section_refs": ["m"],
+                        "prompt_context": "Sunset Bay Resorts",
+                    },
+                    {
+                        "department_id": "operaciones",
+                        "section_refs": ["o"],
+                        "prompt_context": "Sunset Bay Resorts",
+                    },
+                ]
+            }
+        )
+
+    def fake_worker(*, department_id, prompt_context, section_refs=None, metadata=None, chat=None):
+        if department_id == "operaciones":
+            raise RuntimeError("forced worker failure")
+        return WorkerResult(
+            department_id=department_id,
+            key_aspects=["ok"],
+            open_questions=[],
+            suggested_contact_role=suggested_contact_for(department_id),
+        )
+
+    def fake_synth(*, metadata, worker_results, readability_scores=None, chat=None):
+        assert len(worker_results) == 1
+        assert metadata.get("worker_failures")
+        return SynthesizerResult.model_validate(
+            {
+                "summary": "Partial success brief",
+                "by_department": [
+                    {
+                        "department": "marketing",
+                        "needs": ["ok"],
+                        "contact": suggested_contact_for("marketing"),
+                    }
+                ],
+                "readability_estimate": "moderate",
+                "routing_next": ROUTING_NEXT_PART2,
+            }
+        )
+
+    monkeypatch.setattr(
+        "data.pipelines.rfp_intake.nodes.classify_document", fake_classify
+    )
+    monkeypatch.setattr("data.pipelines.rfp_intake.nodes.orchestrate", fake_orch)
+    monkeypatch.setattr(
+        "data.pipelines.rfp_intake.nodes.run_department_worker", fake_worker
+    )
+    monkeypatch.setattr("data.pipelines.rfp_intake.nodes.synthesize", fake_synth)
+
+    ticket = _seed("brasaland-request-1.pdf")
+    process_intake(ticket.ticket_id)
+
+    with Session(get_engine()) as db:
+        loaded = db.exec(
+            select(Ticket).where(Ticket.ticket_id == ticket.ticket_id)
+        ).one()
+        sections = list(
+            db.exec(
+                select(DepartmentSection).where(
+                    DepartmentSection.ticket_id == ticket.ticket_id
+                )
+            ).all()
+        )
+    assert loaded.status == "intake_complete"
+    assert loaded.pipeline_error is None
+    failures = loaded.synthesizer_payload.get("worker_failures") or []
+    assert any(row["department_id"] == "operaciones" for row in failures)
+    marketing = next(s for s in sections if s.department_id == "marketing")
+    assert marketing.key_aspects == ["ok"]
+
+
+def test_idempotent_reprocess_overwrites_prior_complete(graph_env, monkeypatch) -> None:
+    from data.pipelines.rfp_intake.agents.synthesizer import (
+        ROUTING_NEXT_PART2,
+        SynthesizerResult,
+    )
+    from data.pipelines.rfp_intake.agents.workers import WorkerResult
+    from data.pipelines.rfp_intake.constants import suggested_contact_for
+
+    runs = {"n": 0}
+
+    def fake_classify(markdown, metadata=None, *, chat=None):
+        return ClassifierResult(
+            is_rfp=True,
+            confidence=0.9,
+            reason="RFP",
+            detected_departments=["marketing"],
+        )
+
+    def fake_orch(markdown, metadata=None, *, classifier_hint=None, chat=None):
+        return OrchestratorResult.model_validate(
+            {
+                "workstreams": [
+                    {
+                        "department_id": "marketing",
+                        "section_refs": ["m"],
+                        "prompt_context": "Sunset Bay Resorts",
+                    }
+                ]
+            }
+        )
+
+    def fake_worker(*, department_id, prompt_context, section_refs=None, metadata=None, chat=None):
+        runs["n"] += 1
+        return WorkerResult(
+            department_id=department_id,
+            key_aspects=[f"run-{runs['n']}"],
+            open_questions=[],
+            suggested_contact_role=suggested_contact_for(department_id),
+        )
+
+    def fake_synth(*, metadata, worker_results, readability_scores=None, chat=None):
+        return SynthesizerResult.model_validate(
+            {
+                "summary": f"summary run {runs['n']}",
+                "by_department": [
+                    {
+                        "department": "marketing",
+                        "needs": worker_results[0]["key_aspects"],
+                        "contact": suggested_contact_for("marketing"),
+                    }
+                ],
+                "readability_estimate": "low",
+                "routing_next": ROUTING_NEXT_PART2,
+            }
+        )
+
+    monkeypatch.setattr(
+        "data.pipelines.rfp_intake.nodes.classify_document", fake_classify
+    )
+    monkeypatch.setattr("data.pipelines.rfp_intake.nodes.orchestrate", fake_orch)
+    monkeypatch.setattr(
+        "data.pipelines.rfp_intake.nodes.run_department_worker", fake_worker
+    )
+    monkeypatch.setattr("data.pipelines.rfp_intake.nodes.synthesize", fake_synth)
+
+    ticket = _seed("brasaland-request-1.pdf")
+    process_intake(ticket.ticket_id)
+    process_intake(ticket.ticket_id)
+
+    with Session(get_engine()) as db:
+        loaded = db.exec(
+            select(Ticket).where(Ticket.ticket_id == ticket.ticket_id)
+        ).one()
+        sections = list(
+            db.exec(
+                select(DepartmentSection).where(
+                    DepartmentSection.ticket_id == ticket.ticket_id
+                )
+            ).all()
+        )
+    assert loaded.status == "intake_complete"
+    assert loaded.synthesizer_summary == "summary run 2"
+    assert len(sections) == 1
+    assert sections[0].key_aspects == ["run-2"]
+    assert runs["n"] == 2
