@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
@@ -14,6 +15,8 @@ from .agents.orchestrator import (
     disagreement_notes,
     orchestrate,
 )
+from .agents.synthesizer import routing_payload, synthesize
+from .agents.workers import run_department_worker
 from .constants import suggested_contact_for
 from .convert import ConversionError, convert_ticket_pdf
 from .db import session
@@ -205,6 +208,89 @@ def orchestrator_node(state: RfpIntakeState) -> dict[str, Any]:
 
     return {
         "workstreams": [ws.model_dump() for ws in result.workstreams],
+        "route": "workers",
+    }
+
+
+def workers_node(state: RfpIntakeState) -> dict[str, Any]:
+    """Run applicable department workers in parallel; persist key_aspects."""
+    ticket_id = _ticket_id(state)
+    metadata = state.get("metadata") or {}
+    workstreams = list(state.get("workstreams") or [])
+    if not workstreams:
+        raise LookupError(f"no workstreams for ticket {ticket_id}")
+
+    def _one(ws: dict[str, Any]) -> dict[str, Any]:
+        result = run_department_worker(
+            department_id=ws["department_id"],
+            prompt_context=ws["prompt_context"],
+            section_refs=list(ws.get("section_refs") or []),
+            metadata=metadata,
+        )
+        return result.model_dump()
+
+    results: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=max(1, len(workstreams))) as pool:
+        futures = {pool.submit(_one, ws): ws["department_id"] for ws in workstreams}
+        for future in as_completed(futures):
+            results.append(future.result())
+
+    # Stable order matching workstreams.
+    order = {ws["department_id"]: i for i, ws in enumerate(workstreams)}
+    results.sort(key=lambda row: order.get(row["department_id"], 99))
+
+    when = _utcnow()
+    with session() as db:
+        for row in results:
+            section = db.exec(
+                select(DepartmentSection).where(
+                    DepartmentSection.ticket_id == ticket_id,
+                    DepartmentSection.department_id == row["department_id"],
+                )
+            ).one()
+            section.key_aspects = list(row.get("key_aspects") or [])
+            section.open_questions = list(row.get("open_questions") or [])
+            section.suggested_contact_role = row.get("suggested_contact_role")
+            db.add(section)
+        ticket = db.exec(select(Ticket).where(Ticket.ticket_id == ticket_id)).one()
+        ticket.updated_at = when
+        db.add(ticket)
+        db.commit()
+
+    return {"worker_results": results, "route": "synthesizer"}
+
+
+def synthesizer_node(state: RfpIntakeState) -> dict[str, Any]:
+    """Sales brief + Part 2 routing handoff; set intake_complete."""
+    ticket_id = _ticket_id(state)
+    metadata = state.get("metadata") or {}
+    worker_results = list(state.get("worker_results") or [])
+    readability = metadata.get("readability_scores")
+
+    result = synthesize(
+        metadata=metadata,
+        worker_results=worker_results,
+        readability_scores=readability,
+    )
+    when = _utcnow()
+    with session() as db:
+        meta = db.exec(
+            select(RfpMetadata).where(RfpMetadata.ticket_id == ticket_id)
+        ).one()
+        payload = routing_payload(
+            ticket_id=ticket_id,
+            result=result,
+            departments_needed=list(meta.departments_needed or []),
+        )
+        ticket = db.exec(select(Ticket).where(Ticket.ticket_id == ticket_id)).one()
+        ticket.synthesizer_summary = result.summary
+        ticket.synthesizer_payload = payload
+        ticket.set_part1_status("intake_complete", at=when)
+        db.add(ticket)
+        db.commit()
+
+    return {
+        "synthesizer": result.model_dump(),
         "route": "end",
     }
 

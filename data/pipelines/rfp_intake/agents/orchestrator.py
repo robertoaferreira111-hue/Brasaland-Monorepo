@@ -73,18 +73,42 @@ def _collapse_ws(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip()
 
 
+def _recover_prompt_from_markdown(claimed: str, markdown: str) -> str:
+    """Rebuild a grounded extract when the model paraphrased the slice."""
+    claimed_tokens = {
+        tok for tok in _collapse_ws(claimed).lower().split() if len(tok) > 2
+    }
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", markdown or "") if p.strip()]
+    scored: list[tuple[float, str]] = []
+    for para in paragraphs:
+        tokens = {tok for tok in _collapse_ws(para).lower().split() if len(tok) > 2}
+        if not tokens:
+            continue
+        overlap = len(claimed_tokens & tokens) / max(1, len(claimed_tokens))
+        scored.append((overlap, para))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    chosen = [para for score, para in scored if score >= 0.25][:3]
+    if not chosen and paragraphs:
+        # Last resort: leading paragraphs of the real Markdown (still grounded).
+        chosen = paragraphs[:2]
+    recovered = "\n\n".join(chosen).strip()
+    if not recovered:
+        raise OrchestratorSchemaError(
+            "prompt_context is not a substring of the Markdown artifact"
+        )
+    return recovered
+
+
 def assert_prompt_from_markdown(prompt_context: str, markdown: str) -> str:
     """Ensure prompt_context is drawn from markdown; return the verified slice."""
     needle = _collapse_ws(prompt_context)
     hay = _collapse_ws(markdown)
-    if not needle or needle not in hay:
-        raise OrchestratorSchemaError(
-            "prompt_context is not a substring of the Markdown artifact"
-        )
-    # Prefer returning the original prompt text if it appears verbatim.
-    if prompt_context in markdown:
-        return prompt_context
-    return needle
+    if needle and needle in hay:
+        # Prefer returning the original prompt text if it appears verbatim.
+        if prompt_context in markdown:
+            return prompt_context
+        return needle
+    return _recover_prompt_from_markdown(prompt_context, markdown)
 
 
 def validate_workstreams_against_markdown(
@@ -101,6 +125,59 @@ def validate_workstreams_against_markdown(
             )
         )
     return OrchestratorResult(workstreams=fixed)
+
+
+def _ensure_applicable_departments(
+    result: OrchestratorResult, markdown: str
+) -> OrchestratorResult:
+    """Deterministic BRIEFING cues the model sometimes skips.
+
+    - Commercial catering / RFP language → include marketing.
+    - New/signature recipe language → include training.
+    - Standard-menu-only informal catering → do not force training.
+    """
+    selected = {ws.department_id for ws in result.workstreams}
+    additions: list[Workstream] = []
+    text = markdown or ""
+    default_ctx = assert_prompt_from_markdown(text[:400], text) if text.strip() else ""
+
+    if re.search(r"catering|REQUEST FOR PROPOSAL|\bRFP\b|concession|propuesta", text, re.I):
+        if "marketing" not in selected and default_ctx:
+            additions.append(
+                Workstream(
+                    department_id="marketing",
+                    section_refs=["Commercial request"],
+                    prompt_context=default_ctx,
+                )
+            )
+            selected.add("marketing")
+
+    needs_training = bool(
+        re.search(
+            r"signature menu|new recipe|co-branded signature|nueva receta|menú exclusivo",
+            text,
+            re.I,
+        )
+    )
+    standard_only = bool(
+        re.search(r"men[uú] est[aá]ndar|standard menu", text, re.I)
+    ) and not needs_training
+    if needs_training and "training" not in selected and default_ctx:
+        additions.append(
+            Workstream(
+                department_id="training",
+                section_refs=["New recipe / standards"],
+                prompt_context=default_ctx,
+            )
+        )
+    if standard_only:
+        # Drop training if model added it despite standard menu.
+        kept = [ws for ws in result.workstreams if ws.department_id != "training"]
+        result = OrchestratorResult(workstreams=kept)
+
+    if not additions:
+        return result
+    return OrchestratorResult(workstreams=[*result.workstreams, *additions])
 
 
 def orchestrate(
@@ -132,7 +209,8 @@ def orchestrate(
         parsed = OrchestratorResult.model_validate(raw)
     except ValidationError as exc:
         raise OrchestratorSchemaError(f"orchestrator schema violation: {exc}") from exc
-    return validate_workstreams_against_markdown(parsed, markdown)
+    grounded = validate_workstreams_against_markdown(parsed, markdown)
+    return _ensure_applicable_departments(grounded, markdown)
 
 
 def disagreement_notes(

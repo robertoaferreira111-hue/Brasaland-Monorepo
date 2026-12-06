@@ -1,7 +1,7 @@
 """Dedicated rfp_intake LangGraph (separate from the CX/support agent graph).
 
-Flow: intake_processing → classifier → (discard END | orchestrator) → END.
-Workers and synthesizer are Phase 4b.
+Flow: intake_processing → classifier → (END | orchestrator → workers →
+synthesizer) → END.
 """
 
 from __future__ import annotations
@@ -13,6 +13,8 @@ from .nodes import (
     intake_processing,
     orchestrator_node,
     route_after_classifier,
+    synthesizer_node,
+    workers_node,
 )
 from .state import RfpIntakeState
 
@@ -24,6 +26,8 @@ def build_rfp_intake_graph():
     builder.add_node("intake_processing", intake_processing)
     builder.add_node("classifier", classifier_node)
     builder.add_node("orchestrator", orchestrator_node)
+    builder.add_node("workers", workers_node)
+    builder.add_node("synthesizer", synthesizer_node)
     builder.add_edge(START, "intake_processing")
     builder.add_edge("intake_processing", "classifier")
     builder.add_conditional_edges(
@@ -31,7 +35,9 @@ def build_rfp_intake_graph():
         route_after_classifier,
         {"orchestrator": "orchestrator", "__end__": END},
     )
-    builder.add_edge("orchestrator", END)
+    builder.add_edge("orchestrator", "workers")
+    builder.add_edge("workers", "synthesizer")
+    builder.add_edge("synthesizer", END)
     return builder.compile()
 
 
