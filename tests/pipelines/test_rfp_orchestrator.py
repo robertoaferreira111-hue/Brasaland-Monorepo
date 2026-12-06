@@ -110,6 +110,8 @@ def test_orchestrator_informal_omits_training() -> None:
 
 
 def test_orchestrator_recovers_paraphrased_prompt_context() -> None:
+    from data.pipelines.rfp_intake.agents.orchestrator import _collapse_ws
+
     def chat(*, system: str, user: str, **_kw):
         return {
             "workstreams": [
@@ -127,9 +129,35 @@ def test_orchestrator_recovers_paraphrased_prompt_context() -> None:
     result = orchestrate(_FORMAL_MD, chat=chat)
     ctx = result.workstreams[0].prompt_context
     assert "concession" in ctx.lower() or "resort" in ctx.lower()
-    assert ctx in _FORMAL_MD or all(
-        part in _collapse for part in ctx.split("\n\n") for _collapse in [_FORMAL_MD]
+    assert ctx in _FORMAL_MD or _collapse_ws(ctx) in _collapse_ws(_FORMAL_MD)
+
+
+def test_recovered_prompt_context_never_splices_absent_text() -> None:
+    """Regression: joining non-adjacent paragraphs invents a non-substring."""
+    from data.pipelines.rfp_intake.agents.orchestrator import (
+        _collapse_ws,
+        assert_prompt_from_markdown,
     )
+
+    md = (
+        "Alpha paragraph about marketing partnership exclusivity.\n\n"
+        "Bravo middle noise that should not be required.\n\n"
+        "Charlie paragraph about kitchen operaciones staffing."
+    )
+    # Claim tokens that hit Alpha and Charlie — old recovery spliced them.
+    claimed = (
+        "marketing partnership exclusivity plus kitchen operaciones staffing "
+        "ZXQFLORP-absent"
+    )
+    recovered = assert_prompt_from_markdown(claimed, md)
+    assert recovered in md or _collapse_ws(recovered) in _collapse_ws(md)
+    assert "ZXQFLORP" not in recovered
+    # Must not invent the Alpha+Charlie splice absent from the document.
+    spliced = (
+        "Alpha paragraph about marketing partnership exclusivity.\n\n"
+        "Charlie paragraph about kitchen operaciones staffing."
+    )
+    assert recovered != spliced
 
 
 def test_orchestrator_rejects_unrelated_invented_prompt_context() -> None:

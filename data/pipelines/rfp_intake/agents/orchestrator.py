@@ -74,27 +74,40 @@ def _collapse_ws(text: str) -> str:
 
 
 def _recover_prompt_from_markdown(claimed: str, markdown: str) -> str:
-    """Rebuild a grounded extract when the model paraphrased the slice."""
+    """Rebuild a grounded extract when the model paraphrased the slice.
+
+    Returns a contiguous Markdown slice only (never splices non-adjacent
+    paragraphs — that would invent a string absent from the document).
+    """
     claimed_tokens = {
         tok for tok in _collapse_ws(claimed).lower().split() if len(tok) > 2
     }
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", markdown or "") if p.strip()]
-    scored: list[tuple[float, str]] = []
-    for para in paragraphs:
+    best_idx = -1
+    best_score = 0.0
+    for index, para in enumerate(paragraphs):
         tokens = {tok for tok in _collapse_ws(para).lower().split() if len(tok) > 2}
         if not tokens:
             continue
         overlap = len(claimed_tokens & tokens) / max(1, len(claimed_tokens))
-        scored.append((overlap, para))
-    scored.sort(key=lambda item: item[0], reverse=True)
-    chosen = [para for score, para in scored if score >= 0.25][:3]
-    if not chosen and paragraphs:
-        # Last resort: leading paragraphs of the real Markdown (still grounded).
-        chosen = paragraphs[:2]
-    recovered = "\n\n".join(chosen).strip()
+        if overlap > best_score:
+            best_score = overlap
+            best_idx = index
+    if best_idx >= 0 and best_score >= 0.25:
+        recovered = paragraphs[best_idx]
+    elif paragraphs:
+        # Contiguous leading block (joined as in the source document).
+        recovered = "\n\n".join(paragraphs[:2]).strip()
+    else:
+        recovered = ""
     if not recovered:
         raise OrchestratorSchemaError(
             "prompt_context is not a substring of the Markdown artifact"
+        )
+    hay = _collapse_ws(markdown)
+    if recovered not in markdown and _collapse_ws(recovered) not in hay:
+        raise OrchestratorSchemaError(
+            "recovered prompt_context is not a substring of the Markdown artifact"
         )
     return recovered
 

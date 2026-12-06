@@ -22,6 +22,18 @@ class LlmResponseError(RuntimeError):
     """Raised when the model response cannot be parsed as JSON."""
 
 
+# Live-evidence accumulator (token counts only; never secrets). Cleared by callers.
+_USAGE_LOG: list[dict[str, Any]] = []
+
+
+def clear_usage_log() -> None:
+    _USAGE_LOG.clear()
+
+
+def usage_log() -> list[dict[str, Any]]:
+    return list(_USAGE_LOG)
+
+
 def generation_configured() -> bool:
     generation = os.getenv("GENERATION_MODEL", "").strip()
     embedding = os.getenv("EMBEDDING_MODEL", "").strip()
@@ -92,9 +104,21 @@ def chat_json(
         raw = re.sub(r"^```(?:json)?\s*", "", raw)
         raw = re.sub(r"\s*```$", "", raw)
     try:
-        parsed = json.loads(raw)
+        # strict=False tolerates literal newlines inside JSON strings that some
+        # chat models emit; still rejects structurally invalid JSON.
+        parsed = json.loads(raw, strict=False)
     except json.JSONDecodeError as exc:
         raise LlmResponseError("model content was not valid JSON") from exc
     if not isinstance(parsed, dict):
         raise LlmResponseError("model JSON was not an object")
+    usage = payload.get("usage") if isinstance(payload, dict) else None
+    if isinstance(usage, dict):
+        _USAGE_LOG.append(
+            {
+                "prompt_tokens": usage.get("prompt_tokens"),
+                "completion_tokens": usage.get("completion_tokens"),
+                "total_tokens": usage.get("total_tokens"),
+                "model": generation,
+            }
+        )
     return parsed
