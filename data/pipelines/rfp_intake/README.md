@@ -52,7 +52,8 @@ Persisted fields:
 `CLASSIFIER_BORDERLINE_CONFIDENCE` (0.70). Borderline RFPs still proceed when
 `is_rfp` is true.
 
-Also see `docs/rfp/part1-handoff.md`.
+Also see `docs/rfp/part1-handoff.md`. Part 2 trigger, statuses, loop config, and
+assignment-ticket handoff: `docs/rfp/part2-handoff.md`.
 
 ## Partial worker failure (deliberate)
 

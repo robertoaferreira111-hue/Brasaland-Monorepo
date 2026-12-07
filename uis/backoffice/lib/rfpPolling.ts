@@ -23,7 +23,8 @@ export function shouldPollTicket(opts: {
   pipeline_error: string | null | undefined;
 }): boolean {
   if (!opts.enabled || !opts.status) return false;
-  if (opts.status === "intake_complete" || opts.status === "discarded") {
+  // Part 1 in-flight only. Part 2 statuses and terminals do not keep polling.
+  if (opts.status !== "analyzing") {
     return false;
   }
   return !opts.pipeline_error;

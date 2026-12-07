@@ -2,7 +2,11 @@
 
 Environment variables (all optional):
 
-- ``RFP_RESPONSE_MAX_ITERATIONS`` — default 3, must be an integer >= 1
+- ``RFP_RESPONSE_MAX_ITERATIONS`` — default 3, must be an integer >= 1.
+  ``iterations`` equals the number of failed evaluations. With a limit of 3
+  there are at most 3 evaluations and 2 regenerations. A first-pass success
+  stores ``iterations = 0``. Infrastructure errors are retried once and do
+  not consume an iteration.
 - ``RFP_RESPONSE_MAX_FLESCH_KINCAID_GRADE`` — default 14
 - ``RFP_RESPONSE_MAX_GUNNING_FOG`` — default 17
 - ``RFP_FX_COP_PER_USD`` — optional reference COP per 1 USD. Unset means no conversion.
@@ -59,6 +63,7 @@ def _env_float(name: str, default: float) -> float:
 
 
 def max_iterations() -> int:
+    """Hard cap on failed evaluations per department (README loop semantics)."""
     return _env_int(_MAX_ITERATIONS, 3, minimum=1)
 
 

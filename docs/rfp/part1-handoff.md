@@ -4,6 +4,7 @@ Canonical copy lives in [`data/pipelines/rfp_intake/README.md`](../../data/pipel
 
 Part 1 ends when a ticket reaches `intake_complete` (accepted RFP) or `discarded`
 (non-RFP). Part 2 must not re-parse the PDF; it reads PostgreSQL via the same API.
+Part 2 trigger and handoff to Part 3: [`part2-handoff.md`](part2-handoff.md).
 
 ## Accepted RFP (`status = intake_complete`)
 
