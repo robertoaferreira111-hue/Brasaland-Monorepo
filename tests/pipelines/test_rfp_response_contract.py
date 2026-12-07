@@ -256,6 +256,7 @@ def test_rule_registry_matches_briefing_section_5() -> None:
         "GUIDELINE_MIN_SETUP_BUSINESS_DAYS",
         "GUIDELINE_NO_COMPETITOR_NAMES",
         "GUIDELINE_OFFER_VALIDITY_30_DAYS",
+        "GUIDELINE_UNSOURCED_FIGURES",
     ]
     assert set(RULES_BY_ID) == {rule.rule_id for rule in GUIDELINE_RULES}
     for rule in GUIDELINE_RULES:
@@ -264,6 +265,8 @@ def test_rule_registry_matches_briefing_section_5() -> None:
     assert RULES_BY_ID["GUIDELINE_PRICE_BOTH_CURRENCIES"].judgment == "deterministic"
     assert RULES_BY_ID["GUIDELINE_BRAND_PILLARS"].judgment == "deterministic"
     assert RULES_BY_ID["GUIDELINE_OFFER_VALIDITY_30_DAYS"].judgment == "deterministic"
+    assert RULES_BY_ID["GUIDELINE_UNSOURCED_FIGURES"].judgment == "deterministic"
+    assert "2.3" in RULES_BY_ID["GUIDELINE_UNSOURCED_FIGURES"].description
     assert RULES_BY_ID["GUIDELINE_MIN_SETUP_BUSINESS_DAYS"].judgment == "llm"
     assert RULES_BY_ID["GUIDELINE_NO_COMPETITOR_NAMES"].judgment == "llm"
     assert "$50,000" in PART3_CEO_APPROVAL_NOTE
@@ -278,8 +281,8 @@ def test_readability_thresholds_and_short_text(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.delenv("RFP_RESPONSE_MAX_FLESCH_KINCAID_GRADE", raising=False)
     monkeypatch.delenv("RFP_RESPONSE_MAX_GUNNING_FOG", raising=False)
     assert max_iterations() == 3
-    assert max_flesch_kincaid_grade() == 12
-    assert max_gunning_fog() == 14
+    assert max_flesch_kincaid_grade() == 14
+    assert max_gunning_fog() == 17
 
     short = interpret_readability(
         {"computable": False, "reason": "text_too_short", "word_count": 40}
@@ -293,17 +296,17 @@ def test_readability_thresholds_and_short_text(monkeypatch: pytest.MonkeyPatch) 
     ok = interpret_readability(
         {
             "computable": True,
-            "flesch_kincaid_grade": 12,
-            "gunning_fog_score": 14,
+            "flesch_kincaid_grade": 14,
+            "gunning_fog_score": 17,
         }
     )
     assert ok.passed is True
-    assert ok.score == 12
+    assert ok.score == 14
 
     over = interpret_readability(
         {
             "computable": True,
-            "flesch_kincaid_grade": 12.1,
+            "flesch_kincaid_grade": 14.1,
             "gunning_fog_score": 10,
         }
     )

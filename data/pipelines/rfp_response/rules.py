@@ -1,11 +1,12 @@
-"""BRIEFING §5 compliance rules for Part 2.
+"""BRIEFING compliance rules for Part 2.
 
-``deterministic`` means a later checker can apply a closed string or number
-rule without a model: both currency codes, the three pillar phrases, and a
-30-day validity statement.
+``deterministic`` means a closed string or number check decides the rule.
+``llm`` means open wording needs a model, or a deterministic miss is followed
+by a model paraphrase or open-phrase check.
 
-``llm`` means the wording is open. Setup promises ("next week", "48 hours")
-and competitor names (BRIEFING gives no name list) are not closed patterns.
+BRIEFING §5 supplies the five named guidelines. ``GUIDELINE_UNSOURCED_FIGURES``
+is derived from BRIEFING §2.3 (do not invent figures absent from the RFP) and
+is applied through the Phase 2c detector.
 
 The $50,000 USD/year CEO approval is Part 3. It is documented here and is
 not a Part 2 rule id.
@@ -42,25 +43,42 @@ GUIDELINE_RULES: Final[tuple[GuidelineRule, ...]] = (
         rule_id="GUIDELINE_BRAND_PILLARS",
         description=(
             "The proposal mentions, at least once, the three brand pillars: "
-            "consistent quality, warm experience, and speed of service."
+            "consistent quality, warm experience, and speed of service. "
+            "Exact wording passes; when exact wording is absent, a model may "
+            "accept a clear paraphrase."
         ),
         judgment="deterministic",
     ),
     GuidelineRule(
         rule_id="GUIDELINE_MIN_SETUP_BUSINESS_DAYS",
         description=(
-            "No section may promise setup or delivery in fewer than 10 business days."
+            "No section may promise setup or delivery in fewer than 10 business days. "
+            "Numeric day counts below 10 are closed; open phrases such as "
+            "'within a week' or '48 hours' are judged by a model."
         ),
         judgment="llm",
     ),
     GuidelineRule(
         rule_id="GUIDELINE_NO_COMPETITOR_NAMES",
-        description="No proposal may mention competitors by name.",
+        description=(
+            "No proposal may mention competitors by name. Brasaland and the "
+            "client are never competitors. An optional configured name list is "
+            "empty by default."
+        ),
         judgment="llm",
     ),
     GuidelineRule(
         rule_id="GUIDELINE_OFFER_VALIDITY_30_DAYS",
         description="Every proposal includes an offer validity period of 30 days from issuance.",
+        judgment="deterministic",
+    ),
+    GuidelineRule(
+        rule_id="GUIDELINE_UNSOURCED_FIGURES",
+        description=(
+            "No draft or model-written open question may introduce a figure, "
+            "price, volume, or date that is absent from the Part 1 handoff "
+            "(BRIEFING §2.3). Derived from the Phase 2c detector."
+        ),
         judgment="deterministic",
     ),
 )

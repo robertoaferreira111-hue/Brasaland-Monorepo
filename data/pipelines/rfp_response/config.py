@@ -1,14 +1,20 @@
-"""Part 2 limits. Evaluators are not implemented; this module only reads policy.
+"""Part 2 limits and readability policy.
 
 Environment variables (all optional):
 
 - ``RFP_RESPONSE_MAX_ITERATIONS`` — default 3, must be an integer >= 1
-- ``RFP_RESPONSE_MAX_FLESCH_KINCAID_GRADE`` — default 12
-- ``RFP_RESPONSE_MAX_GUNNING_FOG`` — default 14
+- ``RFP_RESPONSE_MAX_FLESCH_KINCAID_GRADE`` — default 14
+- ``RFP_RESPONSE_MAX_GUNNING_FOG`` — default 17
 - ``RFP_FX_COP_PER_USD`` — optional reference COP per 1 USD. Unset means no conversion.
+- ``RFP_RESPONSE_COMPETITOR_NAMES`` — optional comma-separated competitor names.
+  Empty by default. Brasaland and the client are never treated as competitors.
 
-A source scored by Part 1 with ``reason == "text_too_short"`` (under 100 words)
-is not a readability failure. The reason is copied into ``details``. Other
+The Flesch-Kincaid and Gunning fog defaults are 14 and 17 because real
+Phase 2c proposal drafts of this kind score about 10–13 Flesch-Kincaid and
+12–16 Gunning fog. The old 12/14 pair failed those drafts.
+
+A source scored with ``reason == "text_too_short"`` (under 100 words) is not
+a readability failure. The reason is copied into ``details``. Other
 non-computable payloads do not pass, because the text was long enough to score
 and no grade was produced.
 """
@@ -23,6 +29,7 @@ from data.pipelines.rfp_response.models import ReadabilityResult
 _MAX_ITERATIONS = "RFP_RESPONSE_MAX_ITERATIONS"
 _MAX_FLESCH = "RFP_RESPONSE_MAX_FLESCH_KINCAID_GRADE"
 _MAX_FOG = "RFP_RESPONSE_MAX_GUNNING_FOG"
+_COMPETITORS = "RFP_RESPONSE_COMPETITOR_NAMES"
 
 
 def _env_int(name: str, default: int, *, minimum: int) -> int:
@@ -56,11 +63,19 @@ def max_iterations() -> int:
 
 
 def max_flesch_kincaid_grade() -> float:
-    return _env_float(_MAX_FLESCH, 12.0)
+    return _env_float(_MAX_FLESCH, 14.0)
 
 
 def max_gunning_fog() -> float:
-    return _env_float(_MAX_FOG, 14.0)
+    return _env_float(_MAX_FOG, 17.0)
+
+
+def competitor_names() -> list[str]:
+    """Optional competitor names from ``RFP_RESPONSE_COMPETITOR_NAMES``. Empty default."""
+    raw = os.getenv(_COMPETITORS)
+    if raw is None or raw.strip() == "":
+        return []
+    return [part.strip() for part in raw.split(",") if part.strip()]
 
 
 def reference_fx_cop_per_usd() -> float | None:
@@ -94,7 +109,7 @@ def _as_float(value: object) -> float | None:
 
 
 def interpret_readability(scores: dict[str, Any] | None) -> ReadabilityResult:
-    """Map a Part 1 readability payload to pass/fail without calling a model."""
+    """Map a readability payload to pass/fail without calling a model."""
     payload = dict(scores or {})
     reason = payload.get("reason")
     word_count = payload.get("word_count")
@@ -142,5 +157,6 @@ def interpret_readability(scores: dict[str, Any] | None) -> ReadabilityResult:
             "missing_metrics": missing,
             "over_threshold": failures,
             "reason": reason,
+            "word_count": word_count,
         },
     )

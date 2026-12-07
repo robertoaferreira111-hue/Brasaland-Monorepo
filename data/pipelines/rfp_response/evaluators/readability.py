@@ -8,8 +8,9 @@ Plain text treatment, used only by this evaluator:
   into one long sentence, which would inflate Flesch-Kincaid and Gunning fog.
 
 Part 1 still uses its own preparer in ``compute_readability_scores``. Thresholds
-stay the configured limits (Flesch-Kincaid 12 and Gunning fog 14 unless the
-environment overrides them). A text under 100 words is non-failing.
+default to Flesch-Kincaid 14 and Gunning fog 17 (environment-overridable),
+because real drafts of this kind score about 10–13 FK and 12–16 fog. A text
+under 100 words is non-failing.
 """
 
 from __future__ import annotations

@@ -28,6 +28,7 @@ class RelevanceResult(BaseModel):
     passed: bool = Field(alias="pass")
     missing_aspects: list[str] = Field(default_factory=list)
     unsupported_claims: list[str] = Field(default_factory=list)
+    findings: list[str] = Field(default_factory=list)
 
 
 class ComplianceResult(BaseModel):
