@@ -224,6 +224,49 @@ def test_fail_then_regenerate_with_feedback(monkeypatch: pytest.MonkeyPatch) -> 
     assert evaluation["attempts"][1]["overall_pass"] is True
 
 
+def test_guidelines_failure_feedback_names_rule_and_regenerates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Validation note: force a guidelines fail; feedback names the rule id; regen."""
+    ticket_id = _seed(monkeypatch, ["operaciones"])
+    seen_feedback: list[str] = []
+    drafts = {"n": 0}
+
+    def chat(*, system: str, user: str) -> dict[str, object]:
+        if "pillars_conveyed" in system:
+            return {"pillars_conveyed": True}
+        if "setup_under_ten" in system:
+            return {"setup_under_ten": False}
+        if "names_competitor" in system:
+            return {"names_competitor": False, "names": []}
+        if "closed list" in system or "Allowed aspects" in user:
+            return {"missing_aspects": [], "unsupported_claims": [], "findings": []}
+        if "# Evaluator feedback\n" in user:
+            block = user.split("# Evaluator feedback\n", 1)[1]
+            if not block.startswith("(none)"):
+                seen_feedback.append(user)
+        drafts["n"] += 1
+        if drafts["n"] == 1:
+            return {
+                "draft_markdown": (
+                    "The proposal keeps consistent quality, warm experience, and speed of service. "
+                    "This offer is valid for 30 days from issuance. "
+                    "Setup will be complete in 5 business days. "
+                    "Staffing plan covers the service window; cost per event is to be confirmed."
+                ),
+                "open_questions": [],
+            }
+        assert "# Previous draft" in user
+        assert "GUIDELINE_MIN_SETUP_BUSINESS_DAYS" in user
+        return {"draft_markdown": _SAFE, "open_questions": ["What is the cost per event?"]}
+
+    result = run_response(ticket_id, chat=chat)
+    assert result.sections[0].overall_pass is True
+    assert result.sections[0].iterations == 1
+    assert seen_feedback
+    assert any("GUIDELINE_MIN_SETUP_BUSINESS_DAYS" in text for text in seen_feedback)
+
+
 def test_exhaustion_sets_needs_human_review(monkeypatch: pytest.MonkeyPatch) -> None:
     ticket_id = _seed(monkeypatch, ["operaciones"])
     monkeypatch.setenv("RFP_RESPONSE_MAX_ITERATIONS", "2")

@@ -99,3 +99,9 @@ In addition to Part 1 LLM / `DATABASE_URL` / `RFP_STALL_THRESHOLD_SECONDS`:
 - `RFP_RESPONSE_MAX_CONCURRENT_LLM` — default 4; process-wide chat call cap
 - `RFP_RESPONSE_LLM_429_RETRIES` — default 3; bounded waits inside `chat_json` on HTTP 429
 - `RFP_RESPONSE_LLM_429_BACKOFF_SECONDS` — default 2; base backoff (×2 each wait)
+
+## Submission evidence
+
+Live EvaluationResult examples, Phase 4b iteration stats, and the forced-exhaustion
+demo are recorded in [`part2-evidence.md`](part2-evidence.md). CI notes (including
+Part 2 API coverage) are in [`rfp-intake-ci.md`](rfp-intake-ci.md).

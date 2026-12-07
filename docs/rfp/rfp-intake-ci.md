@@ -13,10 +13,14 @@ services/api/.venv/bin/pytest tests/pipelines/test_rfp_*.py -q --tb=short
 from the repository root, then:
 
 ```bash
-.venv/bin/pytest tests/test_rfp_intake_api.py -q --tb=short
+timeout 480 .venv/bin/pytest \
+  tests/test_rfp_intake_api.py \
+  tests/test_rfp_response_api.py \
+  -q --tb=short \
+  -k "not without_stubbing_run_intake"
 ```
 
-from `services/api/`, excluding the two `without_stubbing_run_intake` cases that run live MarkItDown on a worker thread (those hung in GitHub Actions; convert coverage stays in `tests/pipelines/test_rfp_*.py`). `RFP_INTAKE_TEST_DATABASE_URL` points only at the ephemeral test database. Shared databases named `brasaland` are refused by the Postgres suite. The backoffice job runs `npm run test:rfp-display` and `tsc --noEmit` in `uis/backoffice/`.
+from `services/api/`, excluding the two `without_stubbing_run_intake` cases that run live MarkItDown on a worker thread (those hung in GitHub Actions; convert coverage stays in `tests/pipelines/test_rfp_*.py`). The step includes Part 2 `test_rfp_response_api.py` and is wall-clock bounded with `timeout 480`. `RFP_INTAKE_TEST_DATABASE_URL` points only at the ephemeral test database. Shared databases named `brasaland` are refused by the Postgres suite. The backoffice job runs `npm run test:rfp-display` and `tsc --noEmit` in `uis/backoffice/`.
 
 ## Local command
 
