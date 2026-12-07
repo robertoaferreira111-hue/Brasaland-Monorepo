@@ -30,10 +30,15 @@ _REFERENCE_LABEL = re.compile(
 
 @dataclass(frozen=True, slots=True)
 class FigureFinding:
-    """One number in the draft that this check cannot source."""
+    """One number that this check cannot source.
+
+    ``where`` is ``draft`` or ``open_question``. Open-question findings cover
+    only questions the model wrote, not questions Part 1 already stored.
+    """
 
     figure: str
     reason: str
+    where: str = "draft"
 
 
 def _parse(raw: str) -> Decimal | None:
@@ -91,39 +96,65 @@ def _sentence(draft: str, start: int, end: int) -> str:
     return draft[left + 1 : right]
 
 
-def detect_unsourced_figures(
-    draft: str,
-    handoff: str,
-    fx_rate: float | None = None,
+def _findings_in(
+    text: str,
+    *,
+    where: str,
+    handoff_values: set[Decimal],
+    rate: Decimal | None,
+    converted: set[Decimal],
 ) -> list[FigureFinding]:
-    """Return findings for numbers in ``draft`` that have no allowed source.
-
-    ``draft`` and ``handoff`` are read only.
-    """
-    rate = None if fx_rate is None else Decimal(str(fx_rate))
-    handoff_values = _values(handoff)
-    converted = set() if rate is None else _conversions(handoff, rate)
-    rule_spans = _rule_spans(draft or "")
     findings: list[FigureFinding] = []
-    for match in _NUMBER.finditer(draft or ""):
+    rule_spans = _rule_spans(text or "")
+    for match in _NUMBER.finditer(text or ""):
         raw = match.group(0)
         value = _parse(raw)
         if value is None or _inside(match.start(), match.end(), rule_spans):
             continue
-        if value in handoff_values:
+        if value in handoff_values or (rate is not None and value == rate):
             continue
-        if rate is not None and value == rate:
-            continue
-        window = _sentence(draft, match.start(), match.end())
+        window = _sentence(text, match.start(), match.end())
         if value in converted and _REFERENCE_LABEL.search(window):
             continue
-        findings.append(
-            FigureFinding(
-                figure=raw,
-                reason=(
-                    "no source in the Part 1 handoff, the configured reference "
-                    "rate, a labeled conversion, or a briefing rule quantity"
-                ),
+        reason = (
+            "no source in the Part 1 handoff, the configured reference "
+            "rate, a labeled conversion, or a briefing rule quantity"
+        )
+        if where == "open_question":
+            reason = "In a model open question: " + reason
+        findings.append(FigureFinding(figure=raw, reason=reason, where=where))
+    return findings
+
+
+def detect_unsourced_figures(
+    draft: str,
+    handoff: str,
+    fx_rate: float | None = None,
+    model_open_questions: list[str] | None = None,
+) -> list[FigureFinding]:
+    """Return findings for unsourced numbers in the draft and model questions.
+
+    ``draft``, ``handoff``, and ``model_open_questions`` are read only. Pass
+    only questions the model wrote. Part 1 questions stay out of this list.
+    """
+    rate = None if fx_rate is None else Decimal(str(fx_rate))
+    handoff_values = _values(handoff)
+    converted = set() if rate is None else _conversions(handoff, rate)
+    findings = _findings_in(
+        draft,
+        where="draft",
+        handoff_values=handoff_values,
+        rate=rate,
+        converted=converted,
+    )
+    for question in model_open_questions or []:
+        findings.extend(
+            _findings_in(
+                question,
+                where="open_question",
+                handoff_values=handoff_values,
+                rate=rate,
+                converted=converted,
             )
         )
     return findings

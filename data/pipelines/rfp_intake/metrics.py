@@ -48,9 +48,18 @@ def _grade_value(raw: object) -> float | str:
         return text
 
 
-def compute_readability_scores(markdown_body: str) -> dict[str, Any]:
-    """Return available readability scores or an explicit not-computable payload."""
-    text = _plain_text(markdown_body)
+def compute_readability_scores(
+    markdown_body: str,
+    *,
+    plain_text: Callable[[str], str] | None = None,
+) -> dict[str, Any]:
+    """Return available readability scores or an explicit not-computable payload.
+
+    The default preparer is the Part 1 one. Part 2 passes its own so headings
+    and list items become sentence boundaries. Omitting ``plain_text`` keeps
+    the Part 1 scores unchanged.
+    """
+    text = (plain_text or _plain_text)(markdown_body)
     word_count = len(text.split())
     if word_count < 100:
         return {

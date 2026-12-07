@@ -126,6 +126,30 @@ def test_detector_sources_handoff_rate_conversion_and_rule_quantities(
     assert [item.figure for item in findings] == ["999", "48"]
 
 
+def test_model_open_question_is_checked_and_part1_question_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("RFP_FX_COP_PER_USD", raising=False)
+
+    def chat(*, system: str, user: str) -> dict[str, object]:
+        return {
+            "draft_markdown": "Training time is to be confirmed.",
+            "open_questions": ["When must the recipe be ready for the 2027 refresh?"],
+        }
+
+    draft = training.generate(
+        _context(
+            "training",
+            deadline="September 2, 2026",
+            open_questions=["What volume applies to the September 2, 2026 deadline?"],
+        ),
+        chat=chat,
+    )
+    assert draft.markdown == "Training time is to be confirmed."
+    assert [item.figure for item in draft.figure_findings] == ["2027"]
+    assert draft.figure_findings[0].where == "open_question"
+
+
 def test_detector_flags_an_unlabeled_conversion() -> None:
     findings = detect_unsourced_figures(
         "The price is COP 240000.",

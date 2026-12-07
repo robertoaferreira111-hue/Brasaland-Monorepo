@@ -160,15 +160,18 @@ def complete_draft(
     if not isinstance(raw, dict) or not isinstance(raw.get("draft_markdown"), str):
         raise ValueError(f"{department_id} generator returned malformed JSON")
     markdown = raw["draft_markdown"]
+    model_questions: list[str] = []
     open_questions = list(context.open_questions)
     for question in raw.get("open_questions") or []:
         text = str(question).strip()
         if text and text not in open_questions:
+            model_questions.append(text)
             open_questions.append(text)
     findings = detect_unsourced_figures(
         markdown,
         handoff_text(context),
         reference_fx_cop_per_usd(),
+        model_open_questions=model_questions,
     )
     return GeneratedDraft(
         department_id=department_id,
