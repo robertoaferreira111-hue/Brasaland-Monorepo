@@ -5,6 +5,7 @@ Environment variables (all optional):
 - ``RFP_RESPONSE_MAX_ITERATIONS`` — default 3, must be an integer >= 1
 - ``RFP_RESPONSE_MAX_FLESCH_KINCAID_GRADE`` — default 12
 - ``RFP_RESPONSE_MAX_GUNNING_FOG`` — default 14
+- ``RFP_FX_COP_PER_USD`` — optional reference COP per 1 USD. Unset means no conversion.
 
 A source scored by Part 1 with ``reason == "text_too_short"`` (under 100 words)
 is not a readability failure. The reason is copied into ``details``. Other
@@ -60,6 +61,23 @@ def max_flesch_kincaid_grade() -> float:
 
 def max_gunning_fog() -> float:
     return _env_float(_MAX_FOG, 14.0)
+
+
+def reference_fx_cop_per_usd() -> float | None:
+    """COP per 1 USD used only to label a conversion of a figure the RFP already states.
+
+    Unset means generators must not invent the other currency.
+    """
+    raw = os.getenv("RFP_FX_COP_PER_USD")
+    if raw is None or raw.strip() == "":
+        return None
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError("RFP_FX_COP_PER_USD must be a number") from exc
+    if value <= 0:
+        raise ValueError("RFP_FX_COP_PER_USD must be > 0")
+    return value
 
 
 def _as_float(value: object) -> float | None:

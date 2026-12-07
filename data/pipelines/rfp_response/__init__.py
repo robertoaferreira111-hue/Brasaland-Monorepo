@@ -1,5 +1,5 @@
-"""Part 2 proposal-response contract.
+"""Part 2 proposal response.
 
-Generation, evaluation, and the generator-evaluator loop are not implemented
-in this package yet. Routers must not import those steps from here.
+``draft_ticket`` writes one first draft per active department. Evaluators and
+the generator-evaluator loop are not implemented. Routers do not import them.
 """

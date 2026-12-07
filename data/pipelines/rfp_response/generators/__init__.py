@@ -1,1 +1,1 @@
-"""One generator module per BRIEFING department. None of them generate yet."""
+"""One generator module per BRIEFING department. They share plumbing.py only."""
