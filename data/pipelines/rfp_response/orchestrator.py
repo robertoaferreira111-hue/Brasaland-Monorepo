@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 from uuid import UUID
 
@@ -14,6 +14,7 @@ from data.pipelines.rfp_intake.db import session
 from data.pipelines.rfp_intake.models import DepartmentSection, RfpMetadata, Ticket
 from data.pipelines.rfp_response.claim import claim_for_drafting
 from data.pipelines.rfp_response.generators import marketing, operaciones, procurement, training
+from data.pipelines.rfp_response.figures import FigureFinding
 from data.pipelines.rfp_response.generators.plumbing import ChatFn, DepartmentContext, GeneratedDraft
 
 _GENERATORS: dict[str, Callable[..., GeneratedDraft]] = {
@@ -29,6 +30,7 @@ class DraftOutcome:
     department_id: str
     ok: bool
     error: str | None = None
+    figure_findings: list[FigureFinding] = field(default_factory=list)
 
 
 def _payload_department(payload: dict[str, Any], department_id: str) -> dict[str, Any]:
@@ -150,7 +152,11 @@ def draft_ticket(
             message = f"{type(exc).__name__}: {exc}"
             _record_failure(ticket_id, department_id, message)
             return DraftOutcome(department_id=department_id, ok=False, error=message)
-        return DraftOutcome(department_id=department_id, ok=True)
+        return DraftOutcome(
+            department_id=department_id,
+            ok=True,
+            figure_findings=list(draft.figure_findings),
+        )
 
     workers = [
         department_id

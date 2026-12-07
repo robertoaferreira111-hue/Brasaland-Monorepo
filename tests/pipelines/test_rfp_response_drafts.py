@@ -27,7 +27,9 @@ from data.pipelines.rfp_response.generators import (  # noqa: E402
     procurement,
     training,
 )
+from data.pipelines.rfp_response.figures import detect_unsourced_figures  # noqa: E402
 from data.pipelines.rfp_response.generators.plumbing import DepartmentContext  # noqa: E402
+from data.pipelines.rfp_response.language import PROPOSAL_LANGUAGE_INSTRUCTION  # noqa: E402
 from data.pipelines.rfp_response.orchestrator import draft_ticket  # noqa: E402
 
 _MIGRATIONS = (
@@ -66,11 +68,11 @@ def test_each_department_generator_succeeds_with_its_own_focus() -> None:
 
         draft = module.generate(_context(module.DEPARTMENT_ID), chat=chat)
         assert _FOCUS[module.DEPARTMENT_ID] in seen[0].casefold()
-        assert "consistent quality" in draft.markdown
-        assert "warm experience" in draft.markdown
-        assert "speed of service" in draft.markdown
-        assert "30 days from issuance" in draft.markdown
-        assert "10 business days" in draft.markdown
+        assert PROPOSAL_LANGUAGE_INSTRUCTION in seen[0]
+        assert draft.markdown == "Section note."
+        assert "consistent quality" not in draft.markdown
+        assert "30 days" not in draft.markdown
+        assert "10 business days" not in draft.markdown
         assert module.DEPARTMENT_ID not in {"pdf"}
 
 
@@ -89,37 +91,77 @@ def test_feedback_for_generator_is_in_the_prompt() -> None:
     assert "Name the exclusivity window from the handoff." in captured[0]
 
 
-def test_missing_figure_becomes_to_be_confirmed(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_model_text_is_stored_when_rule_phrases_are_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.delenv("RFP_FX_COP_PER_USD", raising=False)
+    model_text = "The price is USD 500. Lead time is 48 hours."
 
     def chat(*, system: str, user: str) -> dict[str, object]:
-        return {"draft_markdown": "The price is USD 500.", "open_questions": []}
+        return {"draft_markdown": model_text, "open_questions": ["Volume is not stated."]}
 
-    draft = procurement.generate(_context("procurement"), chat=chat)
-    assert "500" not in draft.markdown
-    assert "to be confirmed" in draft.markdown.casefold()
-    assert any("500" in question for question in draft.open_questions)
+    draft = procurement.generate(_context("procurement", open_questions=["Volume is not stated."]), chat=chat)
+    assert draft.markdown == model_text
+    assert draft.open_questions == ["Volume is not stated."]
+    assert [item.figure for item in draft.figure_findings] == ["500", "48"]
 
 
-def test_reference_fx_converts_only_a_stated_usd_amount(
+def test_detector_sources_handoff_rate_conversion_and_rule_quantities(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("RFP_FX_COP_PER_USD", "4000")
+    handoff = "Budget USD 60,000. Deadline September 2, 2026. Headcount 220."
+    draft = (
+        "Budget is USD 60,000 (COP 240,000,000 at the reference exchange rate of "
+        "COP 4,000 per USD; this conversion is not an RFP figure). "
+        "Deadline September 2, 2026 for 220 guests. "
+        "This offer is valid for 30 days from issuance. "
+        "Setup will take at least 10 business days. "
+        "A made-up fee is USD 999 and a made-up lead time is 48 hours."
+    )
+    before = draft
+    findings = detect_unsourced_figures(draft, handoff, fx_rate=4000)
+    assert draft == before
+    assert handoff == "Budget USD 60,000. Deadline September 2, 2026. Headcount 220."
+    assert [item.figure for item in findings] == ["999", "48"]
+
+
+def test_detector_flags_an_unlabeled_conversion() -> None:
+    findings = detect_unsourced_figures(
+        "The price is COP 240000.",
+        "Budget USD 60.",
+        fx_rate=4000,
+    )
+    assert [item.figure for item in findings] == ["240000"]
+
+
+def test_spanish_handoff_asks_for_an_english_draft() -> None:
+    captured: dict[str, str] = {}
 
     def chat(*, system: str, user: str) -> dict[str, object]:
-        return {"draft_markdown": "Budget is USD 60.", "open_questions": []}
+        captured["system"] = system
+        captured["user"] = user
+        return {"draft_markdown": "English section.", "open_questions": []}
 
-    draft = marketing.generate(
-        _context("marketing", budget_range="USD 60"),
+    marketing.generate(
+        _context(
+            "marketing",
+            client_name="Andes Tech Solutions",
+            location="Medellín",
+            prompt_context="El cliente pide almuerzo semanal para 220 personas.",
+        ),
         chat=chat,
     )
-    assert "COP 240000" in draft.markdown
-    assert "not an RFP figure" in draft.markdown
-    assert "60" in draft.markdown
+    assert PROPOSAL_LANGUAGE_INSTRUCTION in captured["system"]
+    assert "El cliente pide almuerzo semanal para 220 personas." in captured["user"]
+    assert "Andes Tech Solutions" in captured["user"]
 
 
-def test_contradiction_is_surfaced_not_resolved() -> None:
+def test_contradiction_stays_in_the_prompt_and_out_of_the_draft() -> None:
+    captured: list[str] = []
+
     def chat(*, system: str, user: str) -> dict[str, object]:
+        captured.append(user)
         return {"draft_markdown": "Section note.", "open_questions": []}
 
     draft = operaciones.generate(
@@ -137,9 +179,9 @@ def test_contradiction_is_surfaced_not_resolved() -> None:
         ),
         chat=chat,
     )
-    assert "low_classifier_confidence" in draft.markdown
-    assert "not resolved" in draft.markdown
-    assert "cross_worker_money_mismatch" in draft.markdown
+    assert draft.markdown == "Section note."
+    assert "cross_worker_money_mismatch" in captured[0]
+    assert "low_classifier_confidence" in captured[0]
 
 
 def _database_url() -> str:
