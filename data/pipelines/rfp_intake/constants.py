@@ -68,6 +68,22 @@ PART1_STATUSES: Final[frozenset[str]] = frozenset(
     }
 )
 
+# Part 2 writers may set only these. Part 3 statuses stay unsettable.
+PART2_STATUSES: Final[frozenset[str]] = frozenset(
+    {
+        "drafting",
+        "under_evaluation",
+        "needs_human_review",
+    }
+)
+
+PART3_STATUSES: Final[frozenset[str]] = frozenset(
+    {
+        "waiting_for_approval",
+        "done",
+    }
+)
+
 # Full ticket lifecycle (Parts 1–3). Later values are declared but never set in Part 1.
 TICKET_STATUSES: Final[tuple[str, ...]] = (
     "analyzing",
@@ -117,6 +133,19 @@ def assert_part1_status(status: str) -> str:
         raise DomainConstraintError(
             f"Part 1 cannot set status {status!r}; "
             f"allowed: {sorted(PART1_STATUSES)}"
+        )
+    return status
+
+
+def assert_part2_status(status: str) -> str:
+    """Validate a status that Part 2 code is allowed to set.
+
+    ``waiting_for_approval`` and ``done`` are Part 3 and are rejected here.
+    """
+    if status not in PART2_STATUSES:
+        raise DomainConstraintError(
+            f"Part 2 cannot set status {status!r}; "
+            f"allowed: {sorted(PART2_STATUSES)}"
         )
     return status
 

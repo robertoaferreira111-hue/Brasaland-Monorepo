@@ -78,6 +78,19 @@ describe("shouldPollTicket", () => {
       true,
     );
   });
+
+  it("does not poll Part 2 statuses", () => {
+    for (const status of ["drafting", "under_evaluation", "needs_human_review"]) {
+      assert.equal(
+        shouldPollTicket({
+          enabled: true,
+          status,
+          pipeline_error: null,
+        }),
+        false,
+      );
+    }
+  });
 });
 
 describe("rfpPollIntervalMs", () => {

@@ -1,7 +1,8 @@
-"""RFP intake HTTP routes: async PDF upload, ticket GET, and list.
+"""RFP intake and Part 2 HTTP routes.
 
-Routers create tickets, store PDFs, and enqueue ``run_intake``. They contain
-no conversion, classifier, or graph logic.
+Routers create tickets, store PDFs, enqueue ``run_intake`` / ``run_response``,
+and query Postgres. They contain no conversion, classifier, graph, generator,
+or evaluator logic.
 """
 
 from __future__ import annotations
@@ -36,8 +37,9 @@ logger = logging.getLogger("brasaland.rfp")
 # FastAPI BackgroundTasks keep yield-dependencies open until the task
 # finishes. Staff auth holds TinyDB ``_db_lock`` for that whole window, so a
 # second concurrent upload would block on login/token lookup. Detach intake
-# onto a daemon thread so POST can return 202 and close the request context.
+# and Part 2 onto daemon threads so POST can return 202 and close the request.
 _INTAKE_THREADS: list[threading.Thread] = []
+_RESPONSE_THREADS: list[threading.Thread] = []
 
 
 def _enqueue_intake(ticket_id: UUID) -> None:
@@ -51,9 +53,31 @@ def _enqueue_intake(ticket_id: UUID) -> None:
     _INTAKE_THREADS.append(thread)
 
 
+def _enqueue_response(ticket_id: UUID) -> None:
+    """Start Part 2 on a daemon thread (same mechanism as Part 1 intake).
+
+    The ticket is claimed on the request thread before enqueue, so the worker
+    runs with ``already_claimed=True``.
+    """
+    thread = threading.Thread(
+        target=run_response,
+        kwargs={"ticket_id": ticket_id, "already_claimed": True},
+        daemon=True,
+        name=f"rfp-response-{ticket_id}",
+    )
+    thread.start()
+    _RESPONSE_THREADS.append(thread)
+
+
 def join_intake_threads(timeout: float = 5.0) -> None:
     """Test helper: wait for intake threads started by this process."""
     for thread in list(_INTAKE_THREADS):
+        thread.join(timeout=timeout)
+
+
+def join_response_threads(timeout: float = 5.0) -> None:
+    """Test helper: wait for Part 2 threads started by this process."""
+    for thread in list(_RESPONSE_THREADS):
         thread.join(timeout=timeout)
 
 _REPO = Path(__file__).resolve().parents[4]
@@ -71,12 +95,25 @@ from data.pipelines.rfp_intake.models import (  # noqa: E402
 )
 from data.pipelines.rfp_intake.runner import run_intake  # noqa: E402
 from data.pipelines.rfp_intake.storage import delete_pdf, store_pdf  # noqa: E402
+from data.pipelines.rfp_response.claim import ClaimRejected, claim_for_drafting  # noqa: E402
+from data.pipelines.rfp_response.loop import run_response  # noqa: E402
+from data.pipelines.rfp_response.synthesizer import part2_progress  # noqa: E402
 
 router = APIRouter(
     prefix="/rfp",
     tags=["rfp"],
     dependencies=[Depends(current_user_email)],
 )
+
+_CLAIM_HTTP = {
+    "not_found": status.HTTP_404_NOT_FOUND,
+    "discarded": status.HTTP_409_CONFLICT,
+    "failed": status.HTTP_409_CONFLICT,
+    "stalled": status.HTTP_409_CONFLICT,
+    "already_claimed": status.HTTP_409_CONFLICT,
+    "not_intake_complete": status.HTTP_409_CONFLICT,
+    "missing_routing_flag": status.HTTP_409_CONFLICT,
+}
 
 _PDF_MAGIC = b"%PDF"
 _ALLOWED_CONTENT_TYPES = {
@@ -103,6 +140,10 @@ class DepartmentSectionView(BaseModel):
     suggested_contact_role: str | None = None
     section_refs: list[str] = Field(default_factory=list)
     prompt_context: str | None = None
+    draft_content: str | None = None
+    evaluation_results: dict[str, Any] | None = None
+    approval_status: str | None = None
+    needs_human_review: bool = False
 
 
 class RfpMetadataView(BaseModel):
@@ -141,8 +182,21 @@ class TicketDetail(BaseModel):
     analyzing_at: datetime | None = None
     discarded_at: datetime | None = None
     intake_complete_at: datetime | None = None
+    drafting_at: datetime | None = None
+    under_evaluation_at: datetime | None = None
+    needs_human_review_at: datetime | None = None
     metadata: RfpMetadataView | None = None
     departments: list[DepartmentSectionView] = Field(default_factory=list)
+    assignment_tickets: list[dict[str, Any]] = Field(default_factory=list)
+    part2_progress: dict[str, Any] | None = None
+    average_iterations: float | None = None
+
+
+class GenerateAccepted(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ticket_id: UUID
+    status: str = "drafting"
 
 
 class TicketListItem(BaseModel):
@@ -157,6 +211,7 @@ class TicketListItem(BaseModel):
     pipeline_failed_at: datetime | None = None
     stalled: bool = False
     client_name: str | None = None
+    part2_progress: dict[str, Any] | None = None
 
 
 class TicketListResponse(BaseModel):
@@ -242,6 +297,11 @@ def _is_stalled(ticket: Ticket) -> bool:
     return age >= _stall_threshold_seconds()
 
 
+def _section_needs_review(section: DepartmentSection) -> bool:
+    payload = section.evaluation_results or {}
+    return bool(payload.get("needs_human_review"))
+
+
 def _ticket_detail(
     ticket: Ticket,
     meta: RfpMetadata | None,
@@ -264,6 +324,30 @@ def _ticket_detail(
             classifier_detected_departments=meta.classifier_detected_departments,
             routing_notes=meta.routing_notes,
         )
+    progress = part2_progress(
+        ticket,
+        sections,
+        stall_seconds=_stall_threshold_seconds(),
+    )
+    assignments = [
+        {
+            "department": section.department_id,
+            "assigned_content": section.draft_content or "",
+            "evaluation": dict(section.evaluation_results or {}),
+            "approval_status": section.approval_status or "pending",
+        }
+        for section in sections
+        if section.draft_content is not None or section.evaluation_results is not None
+    ]
+    avg = None
+    if assignments:
+        values = [
+            int((item.get("evaluation") or {}).get("iterations") or 0)
+            for item in assignments
+            if (item.get("evaluation") or {}).get("iterations") is not None
+        ]
+        if values:
+            avg = sum(values) / len(values)
     return TicketDetail(
         ticket_id=ticket.ticket_id,
         rfp_id=ticket.rfp_id,
@@ -280,6 +364,9 @@ def _ticket_detail(
         analyzing_at=ticket.analyzing_at,
         discarded_at=ticket.discarded_at,
         intake_complete_at=ticket.intake_complete_at,
+        drafting_at=ticket.drafting_at,
+        under_evaluation_at=ticket.under_evaluation_at,
+        needs_human_review_at=ticket.needs_human_review_at,
         metadata=meta_view,
         departments=[
             DepartmentSectionView(
@@ -289,9 +376,24 @@ def _ticket_detail(
                 suggested_contact_role=section.suggested_contact_role,
                 section_refs=list(section.section_refs or []),
                 prompt_context=section.prompt_context,
+                draft_content=section.draft_content,
+                evaluation_results=section.evaluation_results,
+                approval_status=section.approval_status,
+                needs_human_review=_section_needs_review(section),
             )
             for section in sections
         ],
+        assignment_tickets=assignments,
+        part2_progress=progress,
+        average_iterations=avg,
+    )
+
+
+def _claim_http_error(exc: ClaimRejected) -> HTTPException:
+    code = getattr(exc, "code", "not_intake_complete")
+    return HTTPException(
+        status_code=_CLAIM_HTTP.get(code, status.HTTP_409_CONFLICT),
+        detail={"code": code, "message": str(exc)},
     )
 
 
@@ -340,6 +442,34 @@ async def upload_rfp(
 
     _enqueue_intake(ticket.ticket_id)
     return UploadAccepted(ticket_id=ticket.ticket_id, status=ticket.status)
+
+
+@router.post(
+    "/tickets/{ticket_id}/generate",
+    response_model=GenerateAccepted,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def generate_proposal(
+    ticket_id: UUID,
+    db: Annotated[Session, Depends(get_rfp_db)],
+) -> GenerateAccepted:
+    """Claim an ``intake_complete`` ticket and start Part 2 in the background.
+
+    Claim errors map to distinct ``detail.code`` values from
+    ``claim_for_drafting``. The router does not run generators or evaluators.
+    """
+    try:
+        ticket = db.exec(select(Ticket).where(Ticket.ticket_id == ticket_id)).first()
+    except Exception as exc:  # noqa: BLE001
+        raise _storage_unavailable(exc) from exc
+    if ticket is None:
+        raise _claim_http_error(ClaimRejected("not_found", f"ticket {ticket_id} does not exist"))
+    try:
+        claimed = claim_for_drafting(ticket_id)
+    except ClaimRejected as exc:
+        raise _claim_http_error(exc) from exc
+    _enqueue_response(ticket_id)
+    return GenerateAccepted(ticket_id=claimed.ticket_id, status=claimed.status)
 
 
 @router.get("/tickets/{ticket_id}", response_model=TicketDetail)
@@ -400,6 +530,17 @@ def list_tickets(
         client_by_ticket = {
             meta.ticket_id: meta.client_name for meta in meta_rows
         }
+    section_by_ticket: dict[UUID, list[DepartmentSection]] = {row.ticket_id: [] for row in rows}
+    if rows:
+        section_rows = list(
+            db.exec(
+                select(DepartmentSection).where(
+                    col(DepartmentSection.ticket_id).in_([row.ticket_id for row in rows])
+                )
+            ).all()
+        )
+        for section in section_rows:
+            section_by_ticket.setdefault(section.ticket_id, []).append(section)
     return TicketListResponse(
         limit=limit,
         items=[
@@ -413,6 +554,11 @@ def list_tickets(
                 pipeline_failed_at=row.pipeline_failed_at,
                 stalled=_is_stalled(row),
                 client_name=client_by_ticket.get(row.ticket_id),
+                part2_progress=part2_progress(
+                    row,
+                    section_by_ticket.get(row.ticket_id, []),
+                    stall_seconds=_stall_threshold_seconds(),
+                ),
             )
             for row in rows
         ],

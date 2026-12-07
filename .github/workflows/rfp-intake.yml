@@ -51,8 +51,14 @@ jobs:
             -q --tb=short
       - name: RFP API suites
         working-directory: services/api
+        # Part 1 + Part 2 routers. Exclude the two live MarkItDown cases that hang
+        # on a worker thread in Actions; convert coverage stays in pipeline suites.
+        # `timeout` bounds the step if a daemon-thread test stalls.
         run: |
-          .venv/bin/pytest tests/test_rfp_intake_api.py -q --tb=short \
+          timeout 480 .venv/bin/pytest \
+            tests/test_rfp_intake_api.py \
+            tests/test_rfp_response_api.py \
+            -q --tb=short \
             -k "not without_stubbing_run_intake"
 
   rfp-backoffice:
