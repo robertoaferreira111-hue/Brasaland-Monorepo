@@ -1,0 +1,75 @@
+name: RFP intake acceptance
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  rfp-intake:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: rfp_test
+          POSTGRES_PASSWORD: rfp_test
+          POSTGRES_DB: brasaland_rfp_intake_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rfp_test -d brasaland_rfp_intake_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      RFP_INTAKE_TEST_DATABASE_URL: postgresql://rfp_test:rfp_test@127.0.0.1:5432/brasaland_rfp_intake_test
+      REDIS_URL: redis://127.0.0.1:6379/0
+      BRASALAND_ROOT: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv 0.9.6
+        run: pip install "uv==0.9.6"
+      - name: Install API dependencies from the lockfile
+        run: uv sync --frozen --python 3.12 --project services/api
+      - name: RFP pipeline suites
+        run: |
+          services/api/.venv/bin/pytest \
+            tests/pipelines/test_rfp_*.py \
+            -q --tb=short
+      - name: RFP API suites
+        working-directory: services/api
+        run: |
+          .venv/bin/pytest tests/test_rfp_intake_api.py -q --tb=short \
+            -k "not without_stubbing_run_intake"
+
+  rfp-backoffice:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: uis/backoffice
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: uis/backoffice/package-lock.json
+      - name: Install backoffice dependencies
+        run: npm ci
+      - name: RFP display, polling, and PDF checks
+        run: npm run test:rfp-display
+      - name: Typecheck backoffice
+        run: npx tsc --noEmit

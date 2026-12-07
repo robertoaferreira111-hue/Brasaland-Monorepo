@@ -45,6 +45,10 @@ The manager support graph is `services/agent/`. `POST /agent/query` accepts `que
 
 PostgreSQL schema `agent_memory` (migration `services/api/supabase/migrations/20261203230000_create_agent_memory.sql`) is the durable store for proposals, decisions, memories, audit events, and consolidations. Package code lives in `services/agent/memory/`. Design notes and ADRs are under `docs/architecture/`. The agent uses `DATABASE_URL` via `psycopg` for memory reads/writes; company RAG remains `brasaland_knowledge` only. Local acceptance: set `AGENT_MEMORY_TEST_DATABASE_URL` to an isolated database whose name contains `test` (never `brasaland`), then `services/api/.venv/bin/pytest tests/pipelines/test_agent_memory*.py -q --tb=short`. CI is `.github/workflows/agent-memory.yml` (see `docs/agent/memory-ci.md`). Applied on 2026-12-04 to local Docker Postgres `brasaland-dev-postgres` / database `brasaland`.
 
+## RFP intake (Milestone 9 Part 1)
+
+Merged as PR #57 (squash `c2c3f6f`) on 2026-12-07. Schema `rfp_intake` (migrations `20261206194500_create_rfp_intake.sql`, `20261206200000_rfp_tickets_pipeline_failure.sql`, `20261206210000_rfp_orchestrator_workstreams.sql`). Graph in `data/pipelines/rfp_intake/`; HTTP on `services/api` at `/rfp/*`; Marketing UI at `/rfp` and `/rfp/[ticketId]`. Local acceptance: set `RFP_INTAKE_TEST_DATABASE_URL` to an isolated database whose name contains `test` (never `brasaland`), then `services/api/.venv/bin/pytest tests/test_rfp_intake_api.py` from `services/api` and `services/api/.venv/bin/pytest tests/pipelines/test_rfp_*.py` from the repo root. Prefer the venv binaries when the checkout path contains a colon (`uv run` fails on that separator). CI is `.github/workflows/rfp-intake.yml` (see `docs/rfp/rfp-intake-ci.md`). Seed PDFs: `rfp-requests/brasaland/`. Runtime uploads: `data/raw/rfp/` (gitignored).
+
 ## What exists on main today (post AUTH PRs)
 
 ### `services/api`
