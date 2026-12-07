@@ -133,6 +133,7 @@ class TicketListItem(BaseModel):
     pipeline_error: str | None = None
     pipeline_failed_at: datetime | None = None
     stalled: bool = False
+    client_name: str | None = None
 
 
 class TicketListResponse(BaseModel):
@@ -366,6 +367,17 @@ def list_tickets(
         rows = list(db.exec(statement).all())
     except Exception as exc:  # noqa: BLE001
         raise _storage_unavailable(exc) from exc
+    client_by_ticket: dict[UUID, str | None] = {}
+    if rows:
+        ticket_ids = [row.ticket_id for row in rows]
+        meta_rows = list(
+            db.exec(
+                select(RfpMetadata).where(col(RfpMetadata.ticket_id).in_(ticket_ids))
+            ).all()
+        )
+        client_by_ticket = {
+            meta.ticket_id: meta.client_name for meta in meta_rows
+        }
     return TicketListResponse(
         limit=limit,
         items=[
@@ -378,6 +390,7 @@ def list_tickets(
                 pipeline_error=row.pipeline_error,
                 pipeline_failed_at=row.pipeline_failed_at,
                 stalled=_is_stalled(row),
+                client_name=client_by_ticket.get(row.ticket_id),
             )
             for row in rows
         ],

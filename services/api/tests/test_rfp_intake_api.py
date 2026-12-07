@@ -215,6 +215,35 @@ def test_list_newest_first_and_bounded(rfp_client):
     assert body["items"][0]["ticket_id"] == ids[-1]
     assert body["items"][1]["ticket_id"] == ids[-2]
     assert all(item["status"] == "analyzing" for item in body["items"])
+    assert "client_name" in body["items"][0]
+    assert body["items"][0]["client_name"] is None
+
+
+def test_list_includes_client_name_from_metadata(rfp_client):
+    from sqlmodel import Session, select
+
+    from data.pipelines.rfp_intake.db import get_engine
+    from data.pipelines.rfp_intake.models import RfpMetadata, Ticket
+
+    client, _root = rfp_client
+    response = client.post(
+        "/rfp/upload",
+        files={"file": ("named.pdf", _MIN_PDF, "application/pdf")},
+    )
+    assert response.status_code == 202
+    ticket_id = response.json()["ticket_id"]
+    with Session(get_engine()) as db:
+        ticket = db.exec(select(Ticket).where(Ticket.ticket_id == ticket_id)).one()
+        db.add(
+            RfpMetadata.create(
+                ticket_id=ticket.ticket_id,
+                client_name="Sunset Bay Resorts, LLC",
+            )
+        )
+        db.commit()
+    listed = client.get("/rfp/tickets").json()
+    match = next(item for item in listed["items"] if item["ticket_id"] == ticket_id)
+    assert match["client_name"] == "Sunset Bay Resorts, LLC"
 
 
 def test_get_missing_ticket_404(rfp_client):
