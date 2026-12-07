@@ -7,7 +7,14 @@ import ApiLink from "./ApiLink";
 export default function SiteHeader({
   current,
 }: {
-  current?: "directory" | "account" | "password" | "telemetry" | "reporting" | "knowledge";
+  current?:
+    | "directory"
+    | "account"
+    | "password"
+    | "telemetry"
+    | "reporting"
+    | "knowledge"
+    | "rfp";
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -20,6 +27,7 @@ export default function SiteHeader({
       </div>
       <nav id="site-nav" className={`site-nav ${open ? "is-open" : ""}`} aria-label="Primary">
         <ApiLink href="/" aria-current={current === "directory" ? "page" : undefined}>Supplier directory</ApiLink>
+        <ApiLink href="/rfp" aria-current={current === "rfp" ? "page" : undefined}>RFP intake</ApiLink>
         <ApiLink href="/reporting" aria-current={current === "reporting" ? "page" : undefined}>Weekly report</ApiLink>
         <ApiLink href="/telemetry" aria-current={current === "telemetry" ? "page" : undefined}>Telemetry</ApiLink>
         <ApiLink href="/knowledge" aria-current={current === "knowledge" ? "page" : undefined}>Manuals</ApiLink>
