@@ -247,6 +247,9 @@ def test_evaluation_result_serializes_and_derives_overall_pass() -> None:
     round_trip = EvaluationResult.model_validate(stored)
     assert round_trip.overall_pass is False
     assert round_trip.iterations == 1
+    snap = failed.attempt_snapshot(1)
+    assert snap.feedback_for_generator == "Name the setup time from the RFP."
+    assert snap.missing_aspects == ["setup time"]
 
 
 def test_rule_registry_matches_briefing_section_5() -> None:

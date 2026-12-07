@@ -7,6 +7,14 @@ Environment variables (all optional):
   there are at most 3 evaluations and 2 regenerations. A first-pass success
   stores ``iterations = 0``. Infrastructure errors are retried once and do
   not consume an iteration.
+- ``RFP_RESPONSE_MAX_CONCURRENT_LLM`` — default 4. Caps concurrent
+  generation/evaluator model calls for a process so a full ticket run does
+  not trip provider rate limits.
+- ``RFP_RESPONSE_LLM_429_RETRIES`` — default 3. Extra bounded waits inside
+  ``chat_json`` on HTTP 429 before the call fails (separate from the loop's
+  one infrastructure retry).
+- ``RFP_RESPONSE_LLM_429_BACKOFF_SECONDS`` — default 2. Base backoff; waits
+  are base, 2×base, 4×base, …
 - ``RFP_RESPONSE_MAX_FLESCH_KINCAID_GRADE`` — default 14
 - ``RFP_RESPONSE_MAX_GUNNING_FOG`` — default 17
 - ``RFP_FX_COP_PER_USD`` — optional reference COP per 1 USD. Unset means no conversion.
@@ -65,6 +73,26 @@ def _env_float(name: str, default: float) -> float:
 def max_iterations() -> int:
     """Hard cap on failed evaluations per department (README loop semantics)."""
     return _env_int(_MAX_ITERATIONS, 3, minimum=1)
+
+
+def max_concurrent_llm() -> int:
+    """Process-wide cap on concurrent chat/completions calls."""
+    from data.pipelines.rfp_intake.llm import max_concurrent_llm as _impl
+
+    return _impl()
+
+
+def llm_429_retries() -> int:
+    """Extra HTTP 429 attempts inside ``chat_json`` (not loop iterations)."""
+    from data.pipelines.rfp_intake.llm import llm_429_retries as _impl
+
+    return _impl()
+
+
+def llm_429_backoff_seconds() -> float:
+    from data.pipelines.rfp_intake.llm import llm_429_backoff_seconds as _impl
+
+    return _impl()
 
 
 def max_flesch_kincaid_grade() -> float:

@@ -189,7 +189,7 @@ def test_fail_then_regenerate_with_feedback(monkeypatch: pytest.MonkeyPatch) -> 
         if "# Evaluator feedback\n" in user:
             block = user.split("# Evaluator feedback\n", 1)[1]
             if not block.startswith("(none)"):
-                seen_feedback.append(block)
+                seen_feedback.append(user)
         drafts["n"] += 1
         if drafts["n"] == 1:
             return {
@@ -200,6 +200,8 @@ def test_fail_then_regenerate_with_feedback(monkeypatch: pytest.MonkeyPatch) -> 
                 ),
                 "open_questions": [],
             }
+        assert "# Previous draft" in user
+        assert "Revise the previous draft in place" in user
         return {
             "draft_markdown": _SAFE,
             "open_questions": ["What is the cost per event?"],
@@ -210,6 +212,7 @@ def test_fail_then_regenerate_with_feedback(monkeypatch: pytest.MonkeyPatch) -> 
     assert result.sections[0].iterations == 1
     assert seen_feedback, "regeneration must receive feedback_for_generator"
     assert any("staffing plan" in text.casefold() or "cost per event" in text.casefold() for text in seen_feedback)
+    assert any("# Previous draft" in text for text in seen_feedback)
     with session() as db:
         row = db.exec(
             select(DepartmentSection).where(DepartmentSection.ticket_id == ticket_id)

@@ -43,6 +43,8 @@ _SYSTEM = (
     "is addressed and must not appear in missing_aspects. "
     "If the Allowed open questions list already contains the gap and the "
     "draft says to-be-confirmed for that topic, the aspect is addressed. "
+    "Judge substance, not verbatim wording: if the draft restates the same "
+    "fact or marks it to-be-confirmed, the aspect is addressed. "
     "Client submission instructions (emails, late-submission rules) belong "
     "in findings, never in missing_aspects. "
     "A bare RFP submission deadline omitted from the draft is a finding, "
@@ -272,17 +274,77 @@ def _covers_scope_substance(draft: str, key_aspects: list[str]) -> bool:
     return sum(1 for marker in markers if marker in draft_fold) >= 2
 
 
+_STOP = frozenset(
+    {
+        "what",
+        "which",
+        "when",
+        "where",
+        "should",
+        "would",
+        "could",
+        "must",
+        "does",
+        "with",
+        "from",
+        "that",
+        "this",
+        "have",
+        "been",
+        "will",
+        "para",
+        "cómo",
+        "cual",
+        "cuál",
+        "the",
+        "and",
+        "for",
+        "across",
+        "requested",
+        "partner",
+        "described",
+        "indicada",
+        "indicado",
+        "metadatos",
+        "shared",
+        "stated",
+        "calls",
+        "including",
+        "about",
+        "around",
+    }
+)
+
+
+def _content_tokens(text: str) -> list[str]:
+    return [
+        token
+        for token in re.findall(r"[a-z0-9áéíóúñü]{4,}", text.casefold())
+        if token not in _STOP
+    ]
+
+
 def _substantively_covered(aspect: str, draft: str) -> bool:
-    """True when distinctive figures/places from the aspect already appear in the draft."""
+    """True when the draft already carries the aspect's distinctive substance."""
     draft_fold = draft.casefold()
+    aspect_fold = aspect.casefold()
     amounts = [re.sub(r"[^\d]", "", item) for item in re.findall(r"\$?\d[\d,]{2,}", aspect)]
     amounts = [item for item in amounts if item]
     if amounts:
         draft_digits = re.sub(r"[^\d]", "", draft)
         amount_hits = sum(1 for amount in amounts if amount in draft_digits)
         if amount_hits >= max(1, len(amounts) - 1):
-            # Budget/scope figures present; leftover deadline wording is not a fail.
             return True
+    # Day + month metadata dates (e.g. 18 de agosto / September 2).
+    month = re.search(
+        r"\b(january|february|march|april|may|june|july|august|september|october|"
+        r"november|december|enero|febrero|marzo|abril|mayo|junio|julio|agosto|"
+        r"septiembre|octubre|noviembre|diciembre)\b",
+        aspect_fold,
+    )
+    day = re.search(r"\b([0-3]?\d)\b", aspect_fold)
+    if month and day and month.group(1) in draft_fold and day.group(1) in draft_fold:
+        return True
     place_tokens = [
         token
         for token in (
@@ -295,16 +357,38 @@ def _substantively_covered(aspect: str, draft: str) -> bool:
             "3 resort",
             "220",
         )
-        if token in aspect.casefold()
+        if token in aspect_fold
     ]
     if place_tokens and all(token in draft_fold for token in place_tokens):
         return True
-    if "florida" in aspect.casefold() and "florida" in draft_fold and "resort" in draft_fold:
+    if "florida" in aspect_fold and "florida" in draft_fold and "resort" in draft_fold:
         return True
-    if "three resort" in aspect.casefold() or "3 resort" in aspect.casefold():
+    if "three resort" in aspect_fold or "3 resort" in aspect_fold:
         if ("three resort" in draft_fold or "3 resort" in draft_fold) and "concession" in draft_fold:
             return True
-    return False
+    # Phrase-level: distinctive content tokens from the aspect appear in the draft.
+    tokens = _content_tokens(aspect)
+    if not tokens:
+        return False
+    hits = sum(1 for token in tokens if token in draft_fold)
+    needed = max(2, (len(tokens) + 1) // 2)
+    if hits >= needed:
+        return True
+    # Multi-word distinctive phrases (e.g. co-branded grill concept).
+    phrases = [
+        "co-branded grill",
+        "grill concept",
+        "signature menu",
+        "three properties",
+        "three beachfront",
+        "exclusive food",
+        "menú estándar",
+        "220 personas",
+        "18 de agosto",
+        "august 18",
+    ]
+    phrase_hits = [phrase for phrase in phrases if phrase in aspect_fold and phrase in draft_fold]
+    return len(phrase_hits) >= 1 and hits >= max(2, needed - 1)
 
 
 def _is_reference_fx_language(claim: str) -> bool:

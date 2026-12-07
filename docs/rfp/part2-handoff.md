@@ -81,6 +81,13 @@ GET detail / list expose `part2_progress`:
 
 Also: `average_iterations` across stored section evaluations.
 
+## Regeneration
+
+On a content failure the generator receives the **previous draft** plus
+`feedback_for_generator`, and is instructed to revise in place (keep passing
+passages; fix only cited failures). Relevance judges substance of supplied
+`key_aspects` / `open_questions`, not verbatim wording.
+
 ## Environment names
 
 In addition to Part 1 LLM / `DATABASE_URL` / `RFP_STALL_THRESHOLD_SECONDS`:
@@ -89,3 +96,6 @@ In addition to Part 1 LLM / `DATABASE_URL` / `RFP_STALL_THRESHOLD_SECONDS`:
 - `RFP_RESPONSE_MAX_FLESCH_KINCAID_GRADE` / `RFP_RESPONSE_MAX_GUNNING_FOG`
 - `RFP_FX_COP_PER_USD` — optional
 - `RFP_RESPONSE_COMPETITOR_NAMES` — optional
+- `RFP_RESPONSE_MAX_CONCURRENT_LLM` — default 4; process-wide chat call cap
+- `RFP_RESPONSE_LLM_429_RETRIES` — default 3; bounded waits inside `chat_json` on HTTP 429
+- `RFP_RESPONSE_LLM_429_BACKOFF_SECONDS` — default 2; base backoff (×2 each wait)

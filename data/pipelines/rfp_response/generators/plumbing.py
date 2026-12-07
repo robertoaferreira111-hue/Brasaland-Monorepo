@@ -83,6 +83,8 @@ def rule_checklist() -> str:
 def render_user(
     context: DepartmentContext,
     feedback_for_generator: str | None,
+    *,
+    previous_draft: str | None = None,
 ) -> str:
     fx = reference_fx_cop_per_usd()
     fx_line = (
@@ -94,9 +96,20 @@ def render_user(
         )
     )
     feedback = (feedback_for_generator or "").strip()
-    feedback_block = (
-        f"\n# Evaluator feedback\n{feedback}\n" if feedback else "\n# Evaluator feedback\n(none)\n"
-    )
+    prior = (previous_draft or "").strip()
+    if prior and feedback:
+        feedback_block = (
+            "\n# Revision instructions\n"
+            "Revise the previous draft in place. Keep passages that already satisfy "
+            "readability, relevance, and compliance. Fix only the cited failures. "
+            "Do not rewrite from scratch.\n"
+            f"# Evaluator feedback\n{feedback}\n"
+            f"# Previous draft\n{prior}\n"
+        )
+    elif feedback:
+        feedback_block = f"\n# Evaluator feedback\n{feedback}\n"
+    else:
+        feedback_block = "\n# Evaluator feedback\n(none)\n"
     return (
         f"# Department\n{context.department_id}\n"
         f"# Contact\n{context.contact}\n"
@@ -118,13 +131,19 @@ def render_user(
     )
 
 
-def system_prompt(department_id: str, focus: str) -> str:
+def system_prompt(department_id: str, focus: str, *, revising: bool = False) -> str:
     dept = DEPARTMENTS[department_id]
+    write_line = (
+        "Revise the previous draft for this department only. Keep content that "
+        "already passes; apply the evaluator feedback. "
+        if revising
+        else "Write only this department's contribution: "
+    )
     return (
         f"You write the {department_id} section of a Brasaland proposal "
         f"for {dept.name} ({dept.owner}). "
         f"{PROPOSAL_LANGUAGE_INSTRUCTION} "
-        f"Write only this department's contribution: {focus} "
+        f"{write_line}{focus} "
         "Reply with one JSON object: "
         '{"draft_markdown":"...","open_questions":["..."]}. '
         "Use only facts in the user message. Never invent a price, volume, date, "
@@ -146,6 +165,7 @@ def complete_draft(
     department_id: str,
     focus: str,
     feedback_for_generator: str | None = None,
+    previous_draft: str | None = None,
     chat: ChatFn | None = None,
 ) -> GeneratedDraft:
     """Call the model once and store its markdown unchanged. No second call."""
@@ -154,9 +174,14 @@ def complete_draft(
             f"{department_id} generator received department_id {context.department_id!r}"
         )
     call = chat or chat_json
+    revising = bool((previous_draft or "").strip() and (feedback_for_generator or "").strip())
     raw = call(
-        system=system_prompt(department_id, focus),
-        user=render_user(context, feedback_for_generator),
+        system=system_prompt(department_id, focus, revising=revising),
+        user=render_user(
+            context,
+            feedback_for_generator,
+            previous_draft=previous_draft,
+        ),
     )
     if not isinstance(raw, dict) or not isinstance(raw.get("draft_markdown"), str):
         raise ValueError(f"{department_id} generator returned malformed JSON")

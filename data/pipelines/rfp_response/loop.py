@@ -133,10 +133,16 @@ def _generate_once(
     context: DepartmentContext,
     *,
     feedback: str | None,
+    previous_draft: str | None,
     chat: ChatFn | None,
 ) -> GeneratedDraft:
     generate = _GENERATORS[department_id]
-    return generate(context, feedback_for_generator=feedback, chat=chat)
+    return generate(
+        context,
+        feedback_for_generator=feedback,
+        previous_draft=previous_draft,
+        chat=chat,
+    )
 
 
 def _generate_with_retry(
@@ -144,14 +150,33 @@ def _generate_with_retry(
     context: DepartmentContext,
     *,
     feedback: str | None,
-    chat: ChatFn | None,
+    previous_draft: str | None = None,
+    chat: ChatFn | None = None,
 ) -> tuple[GeneratedDraft | None, str | None]:
     try:
-        return _generate_once(department_id, context, feedback=feedback, chat=chat), None
+        return (
+            _generate_once(
+                department_id,
+                context,
+                feedback=feedback,
+                previous_draft=previous_draft,
+                chat=chat,
+            ),
+            None,
+        )
     except Exception as exc:  # noqa: BLE001
         first = f"{type(exc).__name__}: {exc}"
         try:
-            return _generate_once(department_id, context, feedback=feedback, chat=chat), None
+            return (
+                _generate_once(
+                    department_id,
+                    context,
+                    feedback=feedback,
+                    previous_draft=previous_draft,
+                    chat=chat,
+                ),
+                None,
+            )
         except Exception as retry_exc:  # noqa: BLE001
             return None, f"{first}; retry: {type(retry_exc).__name__}: {retry_exc}"
 
@@ -235,7 +260,7 @@ def _run_department(
     attempts: list = []
     feedback: str | None = None
     draft, gen_error = _generate_with_retry(
-        department_id, context, feedback=None, chat=chat
+        department_id, context, feedback=None, previous_draft=None, chat=chat
     )
     if draft is None:
         evaluation = _error_evaluation(department_id, gen_error or "generator failed")
@@ -330,7 +355,11 @@ def _run_department(
             )
 
         new_draft, regen_error = _generate_with_retry(
-            department_id, context, feedback=feedback, chat=chat
+            department_id,
+            context,
+            feedback=feedback,
+            previous_draft=draft.markdown,
+            chat=chat,
         )
         if new_draft is None:
             evaluation = result.model_copy(deep=True)

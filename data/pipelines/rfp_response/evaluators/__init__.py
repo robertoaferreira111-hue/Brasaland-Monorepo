@@ -134,11 +134,15 @@ def _feedback(
         for aspect in relevance.missing_aspects:
             lines.append(
                 "Address the missing aspect without inventing RFP content: "
-                "state it as to-be-confirmed and add it to the open questions. "
+                "restate the handoff fact, or state it as to-be-confirmed and add "
+                "it to the open questions. Keep the rest of the draft. "
                 f"Aspect: {aspect}"
             )
         for claim in relevance.unsupported_claims:
-            lines.append(f"Remove the unsupported claim: {claim}")
+            lines.append(
+                "Remove or soften the unsupported claim without rewriting the "
+                f"whole draft: {claim}"
+            )
         for finding in relevance.findings:
             if finding.startswith("infrastructure_error:"):
                 continue
@@ -151,4 +155,10 @@ def _feedback(
         if rule_id == "EVALUATOR_INFRASTRUCTURE":
             continue
         lines.append(f"{rule_id}: {violation}")
+    if lines:
+        lines.insert(
+            0,
+            "Revise the previous draft in place. Preserve content that already "
+            "passes; fix only the failures below.",
+        )
     return "\n".join(lines)

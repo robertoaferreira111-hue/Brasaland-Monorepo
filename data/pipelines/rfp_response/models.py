@@ -52,6 +52,10 @@ class AttemptRecord(BaseModel):
     compliance_pass: bool = False
     rule_ids: list[str] = Field(default_factory=list)
     missing_aspects: list[str] = Field(default_factory=list)
+    unsupported_claims: list[str] = Field(default_factory=list)
+    flesch_kincaid_grade: float | None = None
+    gunning_fog_score: float | None = None
+    feedback_for_generator: str = ""
 
 
 class EvaluationResult(BaseModel):
@@ -93,6 +97,9 @@ class EvaluationResult(BaseModel):
         return self.model_dump(by_alias=True)
 
     def attempt_snapshot(self, round_number: int) -> AttemptRecord:
+        details = self.readability.details or {}
+        fk = details.get("flesch_kincaid_grade")
+        fog = details.get("gunning_fog_score")
         return AttemptRecord(
             round=round_number,
             overall_pass=self.overall_pass,
@@ -101,4 +108,8 @@ class EvaluationResult(BaseModel):
             compliance_pass=self.compliance.passed,
             rule_ids=list(self.compliance.rule_ids),
             missing_aspects=list(self.relevance.missing_aspects),
+            unsupported_claims=list(self.relevance.unsupported_claims),
+            flesch_kincaid_grade=float(fk) if isinstance(fk, (int, float)) else None,
+            gunning_fog_score=float(fog) if isinstance(fog, (int, float)) else None,
+            feedback_for_generator=self.feedback_for_generator or "",
         )
