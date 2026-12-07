@@ -24,12 +24,15 @@ export function useRfpPolling(
   refresh: () => Promise<void>,
 ) {
   const refreshRef = useRef(refresh);
-  refreshRef.current = refresh;
   const stalled = Boolean(ticket?.stalled);
   const terminal = !shouldPollTicket({
     enabled: Boolean(enabled && ticket),
     status: ticket?.status,
     pipeline_error: ticket?.pipeline_error,
+  });
+
+  useEffect(() => {
+    refreshRef.current = refresh;
   });
 
   useEffect(() => {
@@ -64,8 +67,9 @@ export function useRfpPolling(
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-    // Intentionally omit `ticket` identity — list callers pass a new proxy
-    // each render; cadence is fully described by enabled/terminal/stalled.
+    // Cadence is fully described by enabled/terminal/stalled. List callers
+    // pass a new proxy object each render, so ticket identity is omitted.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- see above
   }, [enabled, terminal, stalled]);
 }
 
