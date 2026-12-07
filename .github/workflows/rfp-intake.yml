@@ -51,7 +51,9 @@ jobs:
             -q --tb=short
       - name: RFP API suites
         working-directory: services/api
-        run: .venv/bin/pytest tests/test_rfp_intake_api.py -q --tb=short
+        run: |
+          .venv/bin/pytest tests/test_rfp_intake_api.py -q --tb=short \
+            -k "not without_stubbing_run_intake"
 
   rfp-backoffice:
     runs-on: ubuntu-latest

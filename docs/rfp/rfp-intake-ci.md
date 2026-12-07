@@ -16,7 +16,7 @@ from the repository root, then:
 .venv/bin/pytest tests/test_rfp_intake_api.py -q --tb=short
 ```
 
-from `services/api/`. `RFP_INTAKE_TEST_DATABASE_URL` points only at the ephemeral test database. Shared databases named `brasaland` are refused by the Postgres suite. The backoffice job runs `npm run test:rfp-display` and `tsc --noEmit` in `uis/backoffice/`.
+from `services/api/`, excluding the two `without_stubbing_run_intake` cases that run live MarkItDown on a worker thread (those hung in GitHub Actions; convert coverage stays in `tests/pipelines/test_rfp_*.py`). `RFP_INTAKE_TEST_DATABASE_URL` points only at the ephemeral test database. Shared databases named `brasaland` are refused by the Postgres suite. The backoffice job runs `npm run test:rfp-display` and `tsc --noEmit` in `uis/backoffice/`.
 
 ## Local command
 
