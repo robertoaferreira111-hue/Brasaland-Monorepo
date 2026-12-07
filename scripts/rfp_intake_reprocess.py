@@ -65,7 +65,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ticket {ticket_id} not found", file=sys.stderr)
             return 2
 
-    run_intake(ticket_id)
+    from data.pipelines.rfp_response.reprocess import ReprocessRefused
+
+    try:
+        run_intake(ticket_id)
+    except ReprocessRefused as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
 
     with Session(get_engine()) as db:
         ticket = db.exec(select(Ticket).where(Ticket.ticket_id == ticket_id)).one()

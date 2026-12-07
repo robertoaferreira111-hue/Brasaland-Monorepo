@@ -23,6 +23,7 @@ from .constants import (
     assert_approval_status,
     assert_department_id,
     assert_part1_status,
+    assert_part2_status,
     assert_ticket_status,
 )
 
@@ -138,6 +139,24 @@ class Ticket(SQLModel, table=True):
             self.discarded_at = when
         elif status == "intake_complete":
             self.intake_complete_at = when
+
+    def set_part2_status(self, status: str, *, at: datetime | None = None) -> None:
+        """Transition using Part 2 statuses only.
+
+        Stamps the matching ``*_at`` column and leaves Part 1 and Part 3
+        timestamps unchanged. Does not claim a ticket; starting Part 2 is
+        ``data.pipelines.rfp_response.claim.claim_for_drafting``.
+        """
+        assert_part2_status(status)
+        when = at or _utcnow()
+        self.status = status
+        self.updated_at = when
+        if status == "drafting":
+            self.drafting_at = when
+        elif status == "under_evaluation":
+            self.under_evaluation_at = when
+        elif status == "needs_human_review":
+            self.needs_human_review_at = when
 
 
 class RfpMetadata(SQLModel, table=True):

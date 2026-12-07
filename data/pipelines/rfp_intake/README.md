@@ -79,9 +79,18 @@ field (not labeled stalled).
 python3 scripts/rfp_intake_reprocess.py --ticket-id <uuid>
 ```
 
-Idempotent full re-run of the dedicated graph (not a second API): replaces
-department sections, overwrites synthesizer fields, clears prior errors on
+Idempotent full re-run of the dedicated graph (not a second API) while the
+ticket is still in Part 1 (`analyzing`, `discarded`, or `intake_complete`)
+and no section has `draft_content` or `evaluation_results`. That run replaces
+department sections, overwrites synthesizer fields, and clears prior errors on
 success. Concurrent tickets remain independent.
+
+Once the ticket has left `intake_complete`, or a section already holds Part 2
+output, reprocess raises `ReprocessRefused`, leaves the row unchanged, and
+does not write `pipeline_error`. The orchestrator deletes every department
+row; refusing before that delete is what keeps drafts. Merging drafts into
+the replacement rows would change Part 1's behavior for tickets that have not
+started Part 2.
 
 ## Statuses
 

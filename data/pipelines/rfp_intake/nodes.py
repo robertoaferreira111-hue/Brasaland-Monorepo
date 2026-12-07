@@ -9,6 +9,8 @@ from uuid import UUID
 
 from sqlmodel import select
 
+from data.pipelines.rfp_response.reprocess import assert_reprocess_allowed
+
 from .agents.classifier import ClassifierResult, classify_document
 from .agents.orchestrator import (
     OrchestratorResult,
@@ -180,13 +182,7 @@ def orchestrator_node(state: RfpIntakeState) -> dict[str, Any]:
     when = _utcnow()
 
     with session() as db:
-        meta = db.exec(
-            select(RfpMetadata).where(RfpMetadata.ticket_id == ticket_id)
-        ).one()
-        meta.departments_needed = selected
-        meta.routing_notes = notes
-        db.add(meta)
-
+        ticket = db.exec(select(Ticket).where(Ticket.ticket_id == ticket_id)).one()
         existing = list(
             db.exec(
                 select(DepartmentSection).where(
@@ -194,6 +190,16 @@ def orchestrator_node(state: RfpIntakeState) -> dict[str, Any]:
                 )
             ).all()
         )
+        # Reprocess deletes these rows. Refuse first when Part 2 output is present.
+        assert_reprocess_allowed(ticket, existing)
+
+        meta = db.exec(
+            select(RfpMetadata).where(RfpMetadata.ticket_id == ticket_id)
+        ).one()
+        meta.departments_needed = selected
+        meta.routing_notes = notes
+        db.add(meta)
+
         for row in existing:
             db.delete(row)
         db.flush()

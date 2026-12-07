@@ -57,5 +57,12 @@ python3 scripts/rfp_intake_reprocess.py --ticket-id <uuid>
 
 ## Re-runs
 
-`run_intake` is idempotent: department sections are replaced (not duplicated),
-synthesizer fields overwritten, successful runs clear `pipeline_error`.
+`run_intake` is idempotent while the ticket is still `analyzing`, `discarded`,
+or `intake_complete` and no section has `draft_content` or `evaluation_results`:
+department sections are replaced (not duplicated), synthesizer fields
+overwritten, successful runs clear `pipeline_error`.
+
+After the ticket leaves `intake_complete`, or a section already stores Part 2
+output, reprocess raises `ReprocessRefused` and does not change the ticket.
+The orchestrator deletes department rows, so the refusal happens before that
+delete instead of trying to merge drafts back into the replacement rows.
