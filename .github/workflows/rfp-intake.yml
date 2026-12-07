@@ -22,8 +22,18 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       RFP_INTAKE_TEST_DATABASE_URL: postgresql://rfp_test:rfp_test@127.0.0.1:5432/brasaland_rfp_intake_test
+      REDIS_URL: redis://127.0.0.1:6379/0
       BRASALAND_ROOT: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v4

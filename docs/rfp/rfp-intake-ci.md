@@ -4,7 +4,7 @@ Workflow: `.github/workflows/rfp-intake.yml`.
 
 ## What it runs
 
-Isolated PostgreSQL 16 (`brasaland_rfp_intake_test`) plus:
+Isolated PostgreSQL 16 (`brasaland_rfp_intake_test`) and Redis 7. Importing the FastAPI app requires `REDIS_URL` (Celery). Then:
 
 ```bash
 services/api/.venv/bin/pytest tests/pipelines/test_rfp_*.py -q --tb=short
@@ -20,6 +20,6 @@ from `services/api/`. `RFP_INTAKE_TEST_DATABASE_URL` points only at the ephemera
 
 ## Local command
 
-Same as CI after starting an isolated Postgres 16 database and exporting `RFP_INTAKE_TEST_DATABASE_URL`. Prefer `services/api/.venv/bin/pytest` when the checkout path contains a colon (`uv run` fails on that separator).
+Same as CI after starting isolated Postgres 16 and Redis, then exporting `RFP_INTAKE_TEST_DATABASE_URL` and `REDIS_URL`. Prefer `services/api/.venv/bin/pytest` when the checkout path contains a colon (`uv run` fails on that separator).
 
 Guardrail and agent-memory acceptance remain `.github/workflows/guardrails.yml` and `.github/workflows/agent-memory.yml` and are unchanged.
