@@ -12,13 +12,18 @@ dependencies = [
     "httpx>=0.28",
     "langchain-mcp-adapters>=0.3.2",
     "langgraph>=1.2.22",
+    "markitdown[pdf]>=0.1.10",
+    # onnxruntime 1.24+ drops Intel macOS wheels used by markitdown→magika.
+    "onnxruntime>=1.17,<1.24",
     "pandas>=2.2",
     "prefect>=3",
     "psycopg[binary]>=3",
+    "py-readability-metrics>=1.4.5",
     "pydantic>=2",
     "pyjwt>=2.9",
     "python-dotenv>=1.0",
     "redis>=8.1.0",
+    "sqlmodel>=0.0.50",
     "tinydb>=4",
     "uvicorn>=0.32",
 ]

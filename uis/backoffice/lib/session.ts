@@ -78,7 +78,14 @@ export async function apiFetch(
     }
     headers.set("Authorization", `Bearer ${token}`);
   }
-  if (options.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  // FormData must keep the browser-set multipart boundary; do not force JSON.
+  if (
+    options.body &&
+    !(options.body instanceof FormData) &&
+    !headers.has("Content-Type")
+  ) {
+    headers.set("Content-Type", "application/json");
+  }
   const url = path.startsWith("http") ? path : `${resolveApiBase()}${path}`;
   const init = { ...options, headers };
   let response = await fetch(url, init);

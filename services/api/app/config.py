@@ -55,6 +55,10 @@ class Settings:
     supabase_service_role_key: str | None = None
     database_url: str | None = None
     min_password_length: int = 8
+    # RFP PDF upload limit (bytes). Override with RFP_MAX_UPLOAD_BYTES.
+    rfp_max_upload_bytes: int = 10_485_760
+    # Analyzing tickets with no pipeline_error older than this → stalled on GET.
+    rfp_stall_threshold_seconds: int = 900
 
     @property
     def email_provider(self) -> str | None:
@@ -82,6 +86,8 @@ def get_settings() -> Settings:
         supabase_url=os.getenv("SUPABASE_URL") or None,
         supabase_service_role_key=os.getenv("SUPABASE_SERVICE_ROLE_KEY") or None,
         database_url=os.getenv("DATABASE_URL") or None,
+        rfp_max_upload_bytes=_int_env("RFP_MAX_UPLOAD_BYTES", 10_485_760),
+        rfp_stall_threshold_seconds=_int_env("RFP_STALL_THRESHOLD_SECONDS", 900),
     )
 
 
