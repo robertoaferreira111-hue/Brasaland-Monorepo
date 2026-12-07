@@ -285,3 +285,14 @@ def test_schema_violating_classifier_surfaces_pipeline_error(
     assert loaded.status == "analyzing"
     assert "ClassifierSchemaError" in (loaded.pipeline_error or "")
     assert meta.classifier_is_rfp is None
+
+
+def test_run_intake_does_not_dispose_shared_engine() -> None:
+    """Overlapping uploads hang if intake disposes the process-wide engine."""
+    import inspect
+
+    from data.pipelines.rfp_intake import runner as runner_mod
+
+    source = inspect.getsource(runner_mod.run_intake)
+    assert "reset_engine(" not in source
+    assert not hasattr(runner_mod, "reset_engine")

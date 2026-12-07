@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import threading
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,7 +17,6 @@ from uuid import UUID
 
 from fastapi import (
     APIRouter,
-    BackgroundTasks,
     Depends,
     File,
     HTTPException,
@@ -32,6 +32,29 @@ from app.deps import current_user_email
 from app.errors import STORAGE_UNAVAILABLE
 
 logger = logging.getLogger("brasaland.rfp")
+
+# FastAPI BackgroundTasks keep yield-dependencies open until the task
+# finishes. Staff auth holds TinyDB ``_db_lock`` for that whole window, so a
+# second concurrent upload would block on login/token lookup. Detach intake
+# onto a daemon thread so POST can return 202 and close the request context.
+_INTAKE_THREADS: list[threading.Thread] = []
+
+
+def _enqueue_intake(ticket_id: UUID) -> None:
+    thread = threading.Thread(
+        target=run_intake,
+        args=(ticket_id,),
+        daemon=True,
+        name=f"rfp-intake-{ticket_id}",
+    )
+    thread.start()
+    _INTAKE_THREADS.append(thread)
+
+
+def join_intake_threads(timeout: float = 5.0) -> None:
+    """Test helper: wait for intake threads started by this process."""
+    for thread in list(_INTAKE_THREADS):
+        thread.join(timeout=timeout)
 
 _REPO = Path(__file__).resolve().parents[4]
 if str(_REPO) not in sys.path:
@@ -278,7 +301,6 @@ def _ticket_detail(
     status_code=status.HTTP_202_ACCEPTED,
 )
 async def upload_rfp(
-    background_tasks: BackgroundTasks,
     settings: Annotated[Settings, Depends(get_settings)],
     db: Annotated[Session, Depends(get_rfp_db)],
     file: UploadFile = File(...),
@@ -316,7 +338,7 @@ async def upload_rfp(
             delete_pdf(ticket.ticket_id)
         raise _storage_unavailable(exc) from exc
 
-    background_tasks.add_task(run_intake, ticket.ticket_id)
+    _enqueue_intake(ticket.ticket_id)
     return UploadAccepted(ticket_id=ticket.ticket_id, status=ticket.status)
 
 

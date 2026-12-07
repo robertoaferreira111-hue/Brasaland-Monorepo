@@ -17,7 +17,7 @@ from uuid import UUID
 
 from sqlmodel import select
 
-from .db import reset_engine, session
+from .db import session
 from .graph import get_rfp_intake_graph
 from .models import Ticket
 
@@ -52,8 +52,11 @@ def process_intake(ticket_id: UUID) -> None:
 
 
 def run_intake(ticket_id: UUID) -> None:
-    """Entrypoint for BackgroundTasks / workers: own session, truthful errors."""
-    reset_engine()
+    """Entrypoint for the detached intake thread: own session, truthful errors.
+
+    Must not dispose the process-wide SQLAlchemy engine; overlapping uploads
+    still hold pooled connections.
+    """
     try:
         process_intake(ticket_id)
     except Exception as exc:  # noqa: BLE001 — surface any pipeline crash

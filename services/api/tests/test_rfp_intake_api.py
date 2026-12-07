@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -268,6 +270,9 @@ def test_pipeline_failure_surfaces_without_leaving_analyzing(rfp_client, monkeyp
         files={"file": ("fail.pdf", _MIN_PDF, "application/pdf")},
     )
     assert response.status_code == 202
+    from app.routers.rfp import join_intake_threads
+
+    join_intake_threads()
     ticket_id = response.json()["ticket_id"]
     detail = client.get(f"/rfp/tickets/{ticket_id}").json()
     assert detail["status"] == "analyzing"
@@ -334,6 +339,38 @@ def test_concurrent_uploads_are_independent(rfp_client):
         detail = client.get(f"/rfp/tickets/{ticket_id}").json()
         assert detail["status"] == "analyzing"
         assert (root / detail["raw_pdf_path"]).is_file()
+
+
+def test_upload_returns_before_slow_intake_finishes(rfp_client, monkeypatch):
+    """POST must not hold the request (and TinyDB lock) for the pipeline."""
+    client, _root = rfp_client
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow(_ticket_id):
+        started.set()
+        release.wait(timeout=5)
+
+    monkeypatch.setattr("app.routers.rfp.run_intake", slow)
+    t0 = time.perf_counter()
+    first = client.post(
+        "/rfp/upload",
+        files={"file": ("a.pdf", _MIN_PDF + b"a", "application/pdf")},
+    )
+    second = client.post(
+        "/rfp/upload",
+        files={"file": ("b.pdf", _MIN_PDF + b"b", "application/pdf")},
+    )
+    elapsed = time.perf_counter() - t0
+    assert first.status_code == 202
+    assert second.status_code == 202
+    assert first.json()["ticket_id"] != second.json()["ticket_id"]
+    assert elapsed < 1.0
+    assert started.wait(timeout=2)
+    release.set()
+    from app.routers.rfp import join_intake_threads
+
+    join_intake_threads()
 
 
 def test_upload_rolls_back_pdf_when_ticket_insert_fails(
@@ -414,6 +451,9 @@ def test_garbage_pdf_records_pipeline_error_without_stubbing_run_intake(
         files={"file": ("garbage.pdf", _MIN_PDF, "application/pdf")},
     )
     assert response.status_code == 202
+    from app.routers.rfp import join_intake_threads
+
+    join_intake_threads(timeout=30)
     ticket_id = response.json()["ticket_id"]
     detail = client.get(f"/rfp/tickets/{ticket_id}").json()
     assert detail["status"] == "analyzing"
@@ -510,6 +550,9 @@ def test_e2e_seed_pdf_through_upload_and_pipeline_without_stubbing_run_intake(
         files={"file": ("brasaland-request-1.pdf", seed.read_bytes(), "application/pdf")},
     )
     assert response.status_code == 202
+    from app.routers.rfp import join_intake_threads
+
+    join_intake_threads(timeout=60)
     ticket_id = response.json()["ticket_id"]
     detail = client.get(f"/rfp/tickets/{ticket_id}").json()
     assert detail["status"] == "intake_complete"
