@@ -190,10 +190,87 @@ def test_relevance_fail_path_with_mocked_llm() -> None:
             "findings": ["Draft restates the client's late-submission rule."],
         }
 
-    failed = evaluate_relevance("Brand terms only.", "Ask for exclusivity duration.", chat=chat)
+    failed = evaluate_relevance(
+        "Brand terms only.",
+        "Ask for exclusivity duration.",
+        key_aspects=["exclusivity duration"],
+        open_questions=[],
+        chat=chat,
+    )
     assert failed.passed is False
     assert failed.missing_aspects == ["exclusivity duration"]
     assert failed.findings
+
+
+def test_closed_set_rejects_out_of_list_aspect() -> None:
+    def chat(*, system: str, user: str) -> dict[str, object]:
+        return {
+            "missing_aspects": ["planned launch date", "exclusivity duration"],
+            "unsupported_claims": [],
+            "findings": [],
+        }
+
+    result = evaluate_relevance(
+        "Brand terms only.",
+        "Handoff",
+        key_aspects=["exclusivity duration"],
+        open_questions=[],
+        chat=chat,
+    )
+    assert result.missing_aspects == ["exclusivity duration"]
+    assert any("out-of-set" in item.casefold() for item in result.findings)
+    assert "planned launch date" not in result.missing_aspects
+
+
+def test_compliance_language_never_counts_as_unsupported() -> None:
+    def chat(*, system: str, user: str) -> dict[str, object]:
+        return {
+            "missing_aspects": [],
+            "unsupported_claims": [
+                "The offer is valid for 30 days from issuance.",
+                "The brand pillars are consistent quality, warm experience, and speed of service.",
+                "The reference exchange rate of 4,000 COP per USD is not supported by the handoff.",
+            ],
+            "findings": [],
+        }
+
+    result = evaluate_relevance(
+        _SAFE,
+        "Handoff",
+        key_aspects=["brand terms"],
+        chat=chat,
+    )
+    assert result.passed is True
+    assert result.unsupported_claims == []
+    assert any("compliance language" in item.casefold() for item in result.findings)
+
+
+def test_deadline_aspect_becomes_finding_when_scope_covered() -> None:
+    def chat(*, system: str, user: str) -> dict[str, object]:
+        return {
+            "missing_aspects": ["The submission deadline is September 2, 2026."],
+            "unsupported_claims": [],
+            "findings": [],
+        }
+
+    draft = (
+        "Exclusive co-branded menu item across three resort properties. "
+        "Brand terms and exclusivity cover concession operations. "
+        "Staffing and training plans support the branded stands. "
+        "Cost items are to be confirmed."
+    )
+    result = evaluate_relevance(
+        draft,
+        "Handoff",
+        key_aspects=[
+            "The co-branded signature menu item exclusive to Sunset Bay Resorts.",
+            "The submission deadline is September 2, 2026.",
+        ],
+        chat=chat,
+    )
+    assert result.passed is True
+    assert result.missing_aspects == []
+    assert any("deadline" in item.casefold() for item in result.findings)
 
 
 def test_unsupported_claim_fails_relevance() -> None:
@@ -204,7 +281,12 @@ def test_unsupported_claim_fails_relevance() -> None:
             "findings": [],
         }
 
-    failed = evaluate_relevance("The resorts are beachfront.", "Florida resorts.", chat=chat)
+    failed = evaluate_relevance(
+        "The resorts are beachfront.",
+        "Florida resorts.",
+        key_aspects=["brand terms"],
+        chat=chat,
+    )
     assert failed.passed is False
 
 
@@ -215,9 +297,66 @@ def test_to_be_confirmed_aspect_is_not_a_relevance_failure() -> None:
     passed = evaluate_relevance(
         "Cost per event is to be confirmed.",
         "Ask for cost per event.",
+        key_aspects=["cost per event"],
         chat=chat,
     )
     assert passed.passed is True
+
+
+def test_open_question_with_to_be_confirmed_is_addressed() -> None:
+    def chat(*, system: str, user: str) -> dict[str, object]:
+        return {
+            "missing_aspects": ["What is the cost per event?"],
+            "unsupported_claims": [],
+            "findings": [],
+        }
+
+    result = evaluate_relevance(
+        "Cost per event is to be confirmed.",
+        "Need cost per event.",
+        key_aspects=["staffing plan"],
+        open_questions=["What is the cost per event?"],
+        chat=chat,
+    )
+    assert result.passed is True
+    assert result.missing_aspects == []
+    assert any("to-be-confirmed" in item.casefold() for item in result.findings)
+
+
+def test_missing_aspect_feedback_says_to_be_confirmed() -> None:
+    def combined(*, system: str, user: str) -> dict[str, object]:
+        if "closed list" in system or "Allowed aspects" in user:
+            return {
+                "missing_aspects": ["cost per event"],
+                "unsupported_claims": [],
+                "findings": [],
+            }
+        return _guideline_chat()(system=system, user=user)
+
+    result = evaluate_section(
+        "operaciones",
+        _SAFE,
+        "Need cost per event.",
+        key_aspects=["cost per event"],
+        open_questions=[],
+        chat=combined,
+    )
+    assert "to-be-confirmed" in result.feedback_for_generator.casefold()
+    assert "cost per event" in result.feedback_for_generator
+    assert result.relevance.missing_aspects == ["cost per event"]
+
+
+def test_2027_is_sourced_from_another_department_extract() -> None:
+    ticket_handoff = (
+        "Sunset Bay Resorts. September 2, 2026. "
+        "marketing extract: 2027 guest experience refresh across three properties."
+    )
+    findings = detect_unsourced_figures(
+        "Training time is to be confirmed.",
+        ticket_handoff,
+        model_open_questions=["When must the recipe be ready for the 2027 refresh?"],
+    )
+    assert findings == []
 
 
 def test_combiner_overall_pass_and_feedback() -> None:
@@ -225,6 +364,7 @@ def test_combiner_overall_pass_and_feedback() -> None:
         "operaciones",
         _SAFE + " Setup will be complete in 5 business days.",
         "Need setup times and cost per event.",
+        key_aspects=["setup times"],
         chat=_guideline_chat(),
     )
     assert result.overall_pass is False

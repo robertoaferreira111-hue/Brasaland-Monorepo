@@ -26,19 +26,35 @@ def evaluate_section(
     draft: str,
     handoff: str,
     *,
+    key_aspects: list[str] | None = None,
+    open_questions: list[str] | None = None,
+    ticket_handoff: str | None = None,
     client_name: str | None = None,
     model_open_questions: list[str] | None = None,
     fx_rate: float | None = None,
     chat: ChatFn | None = None,
 ) -> EvaluationResult:
-    """Score readability, relevance, and guidelines, then build feedback."""
+    """Score readability, relevance, and guidelines, then build feedback.
+
+    ``handoff`` is the grounding text for relevance. ``ticket_handoff`` is the
+    full Part 1 ticket text used for unsourced-figure checks; when omitted,
+    ``handoff`` is used.
+    """
+    figure_source = ticket_handoff if ticket_handoff is not None else handoff
     with ThreadPoolExecutor(max_workers=3) as pool:
         readability_future = pool.submit(evaluate_readability, draft)
-        relevance_future = pool.submit(evaluate_relevance, draft, handoff, chat=chat)
+        relevance_future = pool.submit(
+            evaluate_relevance,
+            draft,
+            handoff,
+            key_aspects=key_aspects,
+            open_questions=open_questions,
+            chat=chat,
+        )
         guidelines_future = pool.submit(
             evaluate_guidelines,
             draft,
-            handoff=handoff,
+            handoff=figure_source,
             client_name=client_name,
             model_open_questions=model_open_questions,
             fx_rate=fx_rate,
@@ -116,7 +132,11 @@ def _feedback(
         lines.append(f"Evaluator infrastructure error (relevance): {relevance_error}")
     else:
         for aspect in relevance.missing_aspects:
-            lines.append(f"Cover the missing aspect: {aspect}")
+            lines.append(
+                "Address the missing aspect without inventing RFP content: "
+                "state it as to-be-confirmed and add it to the open questions. "
+                f"Aspect: {aspect}"
+            )
         for claim in relevance.unsupported_claims:
             lines.append(f"Remove the unsupported claim: {claim}")
         for finding in relevance.findings:

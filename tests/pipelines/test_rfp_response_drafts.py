@@ -150,6 +150,30 @@ def test_model_open_question_is_checked_and_part1_question_is_not(
     assert draft.figure_findings[0].where == "open_question"
 
 
+def test_2027_from_other_department_is_sourced_at_draft_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("RFP_FX_COP_PER_USD", raising=False)
+
+    def chat(*, system: str, user: str) -> dict[str, object]:
+        return {
+            "draft_markdown": "Training time is to be confirmed.",
+            "open_questions": ["When must the recipe be ready for the 2027 refresh?"],
+        }
+
+    ctx = _context(
+        "training",
+        deadline="September 2, 2026",
+        open_questions=["What volume applies to the September 2, 2026 deadline?"],
+    )
+    ctx.ticket_handoff = (
+        "Sunset Bay. marketing extract: 2027 guest experience refresh. "
+        '{"departments":[{"department_id":"marketing","needs":["2027 refresh"]}]}'
+    )
+    draft = training.generate(ctx, chat=chat)
+    assert draft.figure_findings == []
+
+
 def test_detector_flags_an_unlabeled_conversion() -> None:
     findings = detect_unsourced_figures(
         "The price is COP 240000.",

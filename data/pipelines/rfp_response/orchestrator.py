@@ -16,6 +16,7 @@ from data.pipelines.rfp_response.claim import claim_for_drafting
 from data.pipelines.rfp_response.generators import marketing, operaciones, procurement, training
 from data.pipelines.rfp_response.figures import FigureFinding
 from data.pipelines.rfp_response.generators.plumbing import ChatFn, DepartmentContext, GeneratedDraft
+from data.pipelines.rfp_response.handoff import ticket_part1_text
 
 _GENERATORS: dict[str, Callable[..., GeneratedDraft]] = {
     "marketing": marketing.generate,
@@ -46,6 +47,7 @@ def _context_for(
     meta: RfpMetadata | None,
     section: DepartmentSection,
     payload: dict[str, Any],
+    ticket_handoff: str = "",
 ) -> DepartmentContext:
     row = _payload_department(payload, department_id)
     return DepartmentContext(
@@ -66,6 +68,7 @@ def _context_for(
         ],
         low_classifier_confidence=bool(payload.get("low_classifier_confidence")),
         classifier_confidence=payload.get("classifier_confidence"),
+        ticket_handoff=ticket_handoff,
     )
 
 
@@ -124,6 +127,7 @@ def draft_ticket(
         payload = dict(ticket.synthesizer_payload or {})
         needed = list((meta.departments_needed if meta is not None else None) or payload.get("departments_needed") or [])
         section_by_id = {row.department_id: row for row in sections}
+        ticket_handoff = ticket_part1_text(meta=meta, sections=sections, payload=payload)
         contexts: dict[str, DepartmentContext] = {}
         for department_id in needed:
             section = section_by_id.get(department_id)
@@ -134,6 +138,7 @@ def draft_ticket(
                 meta=meta,
                 section=section,
                 payload=payload,
+                ticket_handoff=ticket_handoff,
             )
         missing = [department_id for department_id in needed if department_id not in contexts]
 

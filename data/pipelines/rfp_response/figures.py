@@ -1,11 +1,13 @@
 """Detect figures in a draft that have no source. Does not edit the draft.
 
-A figure is sourced when its value appears in the Part 1 handoff, equals the
-configured reference rate, is a handoff money amount converted at that rate
+A figure is sourced when its value appears anywhere in the ticket's Part 1
+handoff (synthesizer payload, metadata, and every department extract), equals
+the configured reference rate, is a handoff money amount converted at that rate
 and the surrounding text labels it as a reference conversion, or is the 30-day
 validity or the 10-business-day floor from BRIEFING §5. Dates and counts that
 appear in the handoff match by numeric value, so ``60,000`` and ``60000`` are
-the same figure.
+the same figure. The BRIEFING bans numbers absent from the document, not
+numbers absent from one department's extract.
 """
 
 from __future__ import annotations

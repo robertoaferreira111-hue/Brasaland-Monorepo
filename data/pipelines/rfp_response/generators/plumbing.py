@@ -43,6 +43,7 @@ class DepartmentContext:
     contradictions: list[dict[str, Any]] = field(default_factory=list)
     low_classifier_confidence: bool = False
     classifier_confidence: float | None = None
+    ticket_handoff: str = ""
 
 
 @dataclass
@@ -167,9 +168,10 @@ def complete_draft(
         if text and text not in open_questions:
             model_questions.append(text)
             open_questions.append(text)
+    source = (context.ticket_handoff or "").strip() or handoff_text(context)
     findings = detect_unsourced_figures(
         markdown,
-        handoff_text(context),
+        source,
         reference_fx_cop_per_usd(),
         model_open_questions=model_questions,
     )
