@@ -102,7 +102,6 @@ def main(argv: list[str] | None = None) -> int:
     from data.pipelines.rfp_intake.models import DepartmentSection, RfpMetadata, Ticket
     from data.pipelines.rfp_intake.runner import run_intake
     from data.pipelines.rfp_intake.storage import store_pdf
-    from data.pipelines.rfp_response.claim import claim_for_drafting
     from data.pipelines.rfp_response.loop import run_response
     from sqlmodel import select
 
@@ -187,7 +186,6 @@ def main(argv: list[str] | None = None) -> int:
     t1 = ingest("brasaland-request-1.pdf")
     run_intake(t1)
     wait_status(t1, {"intake_complete"})
-    claim_for_drafting(t1)
     run_response(t1)
     wait_status(t1, {"under_evaluation", "needs_human_review"}, timeout=1800)
     start_approval(t1, database_url=os.environ["DATABASE_URL"])
@@ -267,7 +265,6 @@ def main(argv: list[str] | None = None) -> int:
     t2 = ingest("brasaland-request-2.pdf")
     run_intake(t2)
     wait_status(t2, {"intake_complete"})
-    claim_for_drafting(t2)
     run_response(t2)
     wait_status(t2, {"under_evaluation", "needs_human_review"}, timeout=1800)
     start_approval(t2, database_url=os.environ["DATABASE_URL"])
