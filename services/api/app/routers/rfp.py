@@ -641,6 +641,8 @@ class DepartmentOverview(BaseModel):
     change_limit_reached: bool
     needs_human_review: bool
     awaiting_decision: bool
+    regenerating: bool = False
+    regeneration_error: str | None = None
     draft: str | None = None
     evaluation: dict[str, Any] | None = None
 
@@ -666,6 +668,9 @@ class ArbitrationView(BaseModel):
     resolution: str | None = None
     reason: str | None = None
     round: int | None = None
+    arbiter: str | None = None
+    escalated: bool = False
+    escalated_to: str | None = None
 
 
 class AnnualValueView(BaseModel):

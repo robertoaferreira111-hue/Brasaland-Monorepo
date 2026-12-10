@@ -2,8 +2,14 @@
 
 import { useCallback, useEffect, useState } from "react";
 import ApiLink from "@/components/ApiLink";
+import RfpApprovalPanel from "@/components/RfpApprovalPanel";
 import RfpStatusBadge from "@/components/RfpStatusBadge";
 import { useRfpPolling } from "@/hooks/useRfpPolling";
+import {
+  approvalProgressLabel,
+  hasCeoRejection,
+  hasSectionRejection,
+} from "@/lib/rfpApprovalDisplay";
 import {
   displayList,
   displayValue,
@@ -116,8 +122,26 @@ export default function RfpTicketDetailView({ ticketId }: { ticketId: string }) 
             <dt>Updated</dt>
             <dd>{formatTimestamp(ticket.updated_at)}</dd>
           </div>
+          {(ticket.status === "waiting_for_approval" || ticket.status === "done") && (
+            <div>
+              <dt>Approval progress</dt>
+              <dd>{approvalProgressLabel(ticket.approval_progress)}</dd>
+            </div>
+          )}
         </dl>
+        {hasCeoRejection(ticket.approval_progress) && (
+          <p className="message message-error" role="alert">
+            Blocked: CEO rejection.
+          </p>
+        )}
+        {hasSectionRejection(ticket.approval_progress) && (
+          <p className="message message-error" role="alert">
+            Blocked: a department section was rejected.
+          </p>
+        )}
       </section>
+
+      <RfpApprovalPanel ticket={ticket} onTicketChanged={load} />
 
       {sections.includes("progress") && (
         <p className="message" role="status">

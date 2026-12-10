@@ -177,7 +177,10 @@ def test_approval_routes_success_and_errors(api: TestClient) -> None:
     assert department["awaiting_decision"] is True
     assert department["needs_human_review"] is True
     assert "change_limit_reached" in department
+    assert department["regenerating"] is False
+    assert department["regeneration_error"] is None
     assert "KEEP THIS EXACTLY" in department["draft"]
+    assert "arbiter" in body["arbitration"][0]
     assert [row["trigger_id"] for row in body["arbitration"]] == [
         "cost-vs-feasibility",
         "setup-sla-breach",

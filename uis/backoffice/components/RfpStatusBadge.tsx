@@ -12,6 +12,11 @@ const CLASS_BY_STATE: Record<RfpDisplayState, string> = {
   discarded: "badge-rfp-discarded",
   failed: "badge-rfp-failed",
   stalled: "badge-rfp-stalled",
+  drafting: "badge-rfp-analyzing",
+  under_evaluation: "badge-rfp-analyzing",
+  needs_human_review: "badge-rfp-stalled",
+  waiting_for_approval: "badge-rfp-waiting",
+  done: "badge-rfp-done",
 };
 
 export default function RfpStatusBadge({

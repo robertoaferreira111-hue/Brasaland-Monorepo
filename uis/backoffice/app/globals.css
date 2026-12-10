@@ -77,6 +77,8 @@ tr.is-suspended { background:#e7e5e4; color:#44403c; }
 .badge-rfp-discarded { background:#fef3c7; color:#92400e; }
 .badge-rfp-failed { background:var(--error-bg); color:var(--error); }
 .badge-rfp-stalled { background:#ffedd5; color:#9a3412; }
+.badge-rfp-waiting { background:#dbeafe; color:#1e3a8a; }
+.badge-rfp-done { background:#dcfce7; color:#166534; }
 .rfp-markers { font-weight:600; color:var(--error); }
 .rfp-detail { display:grid; gap:1rem; }
 .rfp-meta-grid { display:grid; gap:.85rem 1.25rem; margin:0; }
@@ -89,6 +91,29 @@ tr.is-suspended { background:#e7e5e4; color:#44403c; }
 .rfp-contradiction-list { margin:.5rem 0 0; padding-left:1.2rem; display:grid; gap:.4rem; }
 .rfp-contradiction-list code { font-size:.85em; word-break:break-word; }
 .rfp-stalled-warning strong { font-weight:700; }
+.rfp-subpanel { margin-top:1.25rem; padding-top:1rem; border-top:1px solid var(--line); }
+.rfp-subpanel h3, .rfp-subpanel h4 { margin:0 0 .75rem; }
+.rfp-approval-card-header { margin-bottom:.75rem; }
+.rfp-markdown { margin:.75rem 0; padding:.85rem; background:var(--white); border:1px solid var(--line); border-radius:.75rem; overflow:auto; }
+.rfp-markdown h1, .rfp-markdown h2, .rfp-markdown h3 { margin:0.75rem 0 0.4rem; }
+.rfp-markdown p, .rfp-markdown li { margin:0.35rem 0; }
+.rfp-markdown ul { margin:0.35rem 0 0.35rem 1.1rem; }
+.rfp-eval-details { margin-top:.75rem; }
+.rfp-json { white-space:pre-wrap; word-break:break-word; font-size:.85rem; max-height:16rem; overflow:auto; }
+.rfp-field { display:grid; gap:.35rem; margin:.75rem 0; font-weight:600; }
+.rfp-field textarea, .rfp-field input { font:inherit; font-weight:400; padding:.55rem .7rem; border:1px solid var(--line); border-radius:.55rem; width:100%; }
+.rfp-decision-actions { display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; }
+.button-danger { background:var(--error); color:#fff; }
+.rfp-confirm-reject { display:inline-flex; flex-wrap:wrap; gap:.4rem; align-items:center; }
+.rfp-actor-note { font-size:.9rem; }
+.rfp-readiness-list, .rfp-history-list, .rfp-trace-list { margin:.5rem 0 0; padding-left:1.2rem; display:grid; gap:.45rem; }
+.rfp-arbitration-grid { display:grid; gap:1rem; }
+.rfp-internal-review { border-color:#92400e; background:#fffbeb; }
+.rfp-final-actions { display:flex; flex-wrap:wrap; gap:.5rem; margin-bottom:.75rem; }
+.rfp-start-approval { display:grid; gap:.75rem; justify-items:start; }
+@media (min-width:900px) {
+  .rfp-arbitration-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
 @media (min-width:768px) {
   .nav-toggle{display:none}
   .filters{grid-template-columns:repeat(3,minmax(0,1fr))}

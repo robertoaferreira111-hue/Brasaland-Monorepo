@@ -817,10 +817,26 @@ def approval_overview(ticket_id: UUID | str, *, database_url: str) -> dict[str, 
             payload = _interrupt_payload(snapshot)
             values = dict(snapshot.values or {})
             source = payload or values
+            next_nodes = tuple(getattr(snapshot, "next", ()) or ())
+            task_names = []
+            for task in getattr(snapshot, "tasks", ()) or ():
+                name = getattr(task, "name", None)
+                if name is None and isinstance(task, dict):
+                    name = task.get("name")
+                if name:
+                    task_names.append(str(name))
+            regenerating = "regenerate" in next_nodes or "regenerate" in task_names
+            error = source.get("regeneration_error")
+            if isinstance(error, str):
+                error_text = error.strip() or None
+            else:
+                error_text = None
             pauses[department_id] = {
                 "awaiting_decision": payload is not None,
                 "change_rounds": int(source.get("change_rounds") or 0),
                 "change_limit_reached": bool(source.get("change_limit_reached")),
+                "regenerating": regenerating and not error_text,
+                "regeneration_error": error_text,
             }
         coordinator = compile_coordinator(saver, database_url=database_url, chat=_no_model_chat)
         ceo_payload = _interrupt_value(coordinator.get_state(_config(ticket)))
@@ -838,6 +854,8 @@ def approval_overview(ticket_id: UUID | str, *, database_url: str) -> dict[str, 
                 "change_limit_reached": bool(pause.get("change_limit_reached")),
                 "needs_human_review": bool((section.evaluation_results or {}).get("needs_human_review")),
                 "awaiting_decision": bool(pause.get("awaiting_decision")),
+                "regenerating": bool(pause.get("regenerating")),
+                "regeneration_error": pause.get("regeneration_error"),
                 "draft": section.draft_content,
                 "evaluation": evaluation,
             }
@@ -855,6 +873,9 @@ def approval_overview(ticket_id: UUID | str, *, database_url: str) -> dict[str, 
                     "resolution": None,
                     "reason": None,
                     "round": None,
+                    "arbiter": None,
+                    "escalated": False,
+                    "escalated_to": None,
                 }
             )
             continue
@@ -866,6 +887,9 @@ def approval_overview(ticket_id: UUID | str, *, database_url: str) -> dict[str, 
                 "resolution": record["resolution"],
                 "reason": (record.get("evidence") or {}).get("reason"),
                 "round": record["round"],
+                "arbiter": record.get("arbiter"),
+                "escalated": bool(record.get("escalated")),
+                "escalated_to": record.get("escalated_to"),
             }
         )
     above = None

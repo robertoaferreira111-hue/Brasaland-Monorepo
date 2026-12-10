@@ -71,6 +71,25 @@ describe("ticketDisplayState", () => {
       "analyzing",
     );
   });
+
+  it("maps waiting_for_approval and done distinctly", () => {
+    assert.equal(
+      ticketDisplayState({
+        status: "waiting_for_approval",
+        pipeline_error: null,
+        stalled: false,
+      }),
+      "waiting_for_approval",
+    );
+    assert.equal(
+      ticketDisplayState({
+        status: "done",
+        pipeline_error: null,
+        stalled: false,
+      }),
+      "done",
+    );
+  });
 });
 
 describe("isTerminalTicket", () => {
@@ -180,6 +199,24 @@ describe("listRowMarkers", () => {
     assert.deepEqual(
       listRowMarkers({ pipeline_error: null, stalled: false }),
       [],
+    );
+  });
+
+  it("marks CEO rejection and approval progress from API fields", () => {
+    assert.deepEqual(
+      listRowMarkers({
+        pipeline_error: null,
+        stalled: false,
+        status: "waiting_for_approval",
+        approval_progress: {
+          reasons: ["ceo_rejected"],
+          departments: [
+            { approval_status: "approved" },
+            { approval_status: "pending" },
+          ],
+        },
+      }),
+      ["CEO rejected", "1/2 approved"],
     );
   });
 });

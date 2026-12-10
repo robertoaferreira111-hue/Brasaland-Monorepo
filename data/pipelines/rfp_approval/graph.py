@@ -113,6 +113,7 @@ class ApprovalState(TypedDict, total=False):
     forced: bool
     trigger_id: str | None
     arbiter: str | None
+    regeneration_error: str | None
     traces: Annotated[list[dict[str, Any]], _append_traces]
 
 
@@ -164,6 +165,7 @@ def compile_approval_graph(
             "needs_human_review": bool(evaluation.get("needs_human_review")),
             "change_rounds": rounds,
             "change_limit_reached": bool(state.get("change_limit_reached")),
+            "regeneration_error": state.get("regeneration_error"),
         }
         pause = _write_trace(
             state,
@@ -274,13 +276,26 @@ def compile_approval_graph(
             ),
         )
         if decision == "approve":
-            return {"phase": "approved", "blocking": False, "decision_key": key, "traces": [trace]}
+            return {
+                "phase": "approved",
+                "blocking": False,
+                "decision_key": key,
+                "regeneration_error": None,
+                "traces": [trace],
+            }
         if decision == "reject":
-            return {"phase": "rejected", "blocking": True, "decision_key": key, "traces": [trace]}
+            return {
+                "phase": "rejected",
+                "blocking": True,
+                "decision_key": key,
+                "regeneration_error": None,
+                "traces": [trace],
+            }
         return {
             "phase": "changes_requested",
             "blocking": False,
             "decision_key": key,
+            "regeneration_error": None,
             "traces": [trace],
         }
 
@@ -320,13 +335,53 @@ def compile_approval_graph(
                 "phase": "awaiting",
                 "traces": [trace],
             }
-        markdown, evaluation = regenerate_department(
-            UUID(state["ticket_id"]),
-            state["department_id"],
-            comment=state.get("comment") or "",
-            previous_draft=state.get("draft") or "",
-            chat=chat,
-        )
+        try:
+            markdown, evaluation = regenerate_department(
+                UUID(state["ticket_id"]),
+                state["department_id"],
+                comment=state.get("comment") or "",
+                previous_draft=state.get("draft") or "",
+                chat=chat,
+            )
+        except Exception as exc:  # noqa: BLE001 — surface failure to the approval UI
+            message = str(exc).strip() or type(exc).__name__
+            if len(message) > 500:
+                message = message[:497] + "..."
+            trace = _write_trace(
+                state,
+                node="regenerate",
+                actor=AGENT_ID,
+                status="failed",
+                started_at=started,
+                finished_at=_now(),
+                input_summary={
+                    "change_rounds": rounds,
+                    "comment": state.get("comment"),
+                    "forced": forced,
+                    **draft_marker(state.get("draft") or ""),
+                },
+                output_summary={
+                    "regenerated": False,
+                    "error": message,
+                },
+                idempotency_key=trace_key(
+                    state["ticket_id"],
+                    state["department_id"],
+                    "regenerate",
+                    "failed",
+                    rounds,
+                    _draft_hash(state.get("draft") or ""),
+                    message[:64],
+                ),
+            )
+            return {
+                "phase": "awaiting",
+                "regeneration_error": message,
+                "forced": False,
+                "trigger_id": None,
+                "arbiter": None,
+                "traces": [trace],
+            }
         if not forced:
             rounds += 1
         trace = _write_trace(
@@ -363,6 +418,7 @@ def compile_approval_graph(
             "change_rounds": rounds,
             "change_limit_reached": rounds >= max_change_rounds,
             "phase": "awaiting",
+            "regeneration_error": None,
             "forced": False,
             "trigger_id": None,
             "arbiter": None,
