@@ -80,6 +80,12 @@ class FinalDocument(SQLModel, table=True):
     content_sha256: str | None = Field(
         default=None, sa_column=Column(Text, nullable=True)
     )
+    review_markdown: str | None = Field(
+        default=None, sa_column=Column(Text, nullable=True)
+    )
+    review_sha256: str | None = Field(
+        default=None, sa_column=Column(Text, nullable=True)
+    )
     total_estimated_value: Decimal | None = Field(
         default=None,
         sa_column=Column(Numeric(14, 2), nullable=True),

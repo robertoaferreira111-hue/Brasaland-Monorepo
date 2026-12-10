@@ -233,11 +233,20 @@ def test_approval_routes_success_and_errors(api: TestClient) -> None:
     document = client.get(f"/rfp/tickets/{ticket_id}/approval/document")
     assert document.status_code == 200, document.text
     payload = document.json()
-    assert "KEEP THIS EXACTLY — second line." in payload["document_markdown"]
-    assert payload["content_sha256"]
+    assert "KEEP THIS EXACTLY — second line." in payload["proposal_markdown"]
+    assert payload["proposal_sha256"]
+    assert payload["review_markdown"]
+    assert payload["review_sha256"]
+    assert "Internal review record" in payload["review_markdown"]
+    assert f"- Ticket: {ticket_id}" in payload["review_markdown"]
+    assert f"- Ticket: {ticket_id}" not in payload["proposal_markdown"]
+    assert "Camila Ospina" not in payload["proposal_markdown"]
+    assert "Camila Ospina" in payload["review_markdown"]
+    assert "Guideline checks" not in payload["proposal_markdown"]
+    assert "Guideline checks" in payload["review_markdown"]
     assert payload["value_source"] == "budget_range"
-    assert "- Location: not provided" in payload["document_markdown"]
-    assert "Medellín" not in payload["document_markdown"]
+    assert "- Location: not provided" in payload["proposal_markdown"]
+    assert "Medellín" not in payload["proposal_markdown"]
 
     detail = client.get(f"/rfp/tickets/{ticket_id}")
     assert detail.status_code == 200
@@ -259,7 +268,9 @@ def test_approval_routes_success_and_errors(api: TestClient) -> None:
     )
     assert refused.status_code == 409
     assert "done" in refused.json()["detail"]
-    assert client.get(f"/rfp/tickets/{ticket_id}/approval/document").json()["content_sha256"] == payload["content_sha256"]
+    again = client.get(f"/rfp/tickets/{ticket_id}/approval/document").json()
+    assert again["proposal_sha256"] == payload["proposal_sha256"]
+    assert again["review_sha256"] == payload["review_sha256"]
 
     ceo_late = client.post(
         f"/rfp/tickets/{ticket_id}/approval/ceo",
@@ -319,7 +330,8 @@ def test_manual_value_and_ceo_decision_complete_the_ticket(api: TestClient) -> N
     assert recorded.status_code == 200, recorded.text
     manual = client.get(f"/rfp/tickets/{unknown}/approval/document")
     assert manual.status_code == 200, manual.text
-    assert "entered manually by Camila Ospina" in manual.json()["document_markdown"]
+    assert "entered manually by Camila Ospina" not in manual.json()["proposal_markdown"]
+    assert "entered manually by Camila Ospina" in manual.json()["review_markdown"]
     assert manual.json()["value_source"] == "manual"
 
     gated = _seed(budget="$80,000 USD")
@@ -353,8 +365,9 @@ def test_manual_value_and_ceo_decision_complete_the_ticket(api: TestClient) -> N
     assert decided.status_code == 200, decided.text
     final = client.get(f"/rfp/tickets/{gated}/approval/document")
     assert final.status_code == 200, final.text
-    assert f"approved by {CEO_NAME} for 80000.00 USD" in final.json()["document_markdown"]
-    assert "Approved for this value." in final.json()["document_markdown"]
+    assert f"approved by {CEO_NAME} for 80000.00 USD" not in final.json()["proposal_markdown"]
+    assert f"approved by {CEO_NAME} for 80000.00 USD" in final.json()["review_markdown"]
+    assert "Approved for this value." in final.json()["review_markdown"]
 
 
 def test_start_unknown_ticket_is_not_found(api: TestClient) -> None:

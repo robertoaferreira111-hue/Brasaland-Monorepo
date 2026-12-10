@@ -682,6 +682,7 @@ class FinalDocumentAvailability(BaseModel):
 
     available: bool
     content_sha256: str | None = None
+    review_sha256: str | None = None
     generated_at: str | None = None
 
 
@@ -722,8 +723,10 @@ class FinalDocumentResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     ticket_id: UUID
-    document_markdown: str
-    content_sha256: str
+    proposal_markdown: str
+    proposal_sha256: str
+    review_markdown: str | None = None
+    review_sha256: str | None = None
     total_estimated_value: str | None = None
     value_source: str | None = None
     generated_at: datetime
@@ -973,8 +976,10 @@ def get_final_document(
     amount = None if row.total_estimated_value is None else format(row.total_estimated_value, "f")
     return FinalDocumentResponse(
         ticket_id=ticket_id,
-        document_markdown=row.document_markdown,
-        content_sha256=row.content_sha256,
+        proposal_markdown=row.document_markdown,
+        proposal_sha256=row.content_sha256,
+        review_markdown=row.review_markdown,
+        review_sha256=row.review_sha256,
         total_estimated_value=amount,
         value_source=row.value_source,
         generated_at=row.generated_at,

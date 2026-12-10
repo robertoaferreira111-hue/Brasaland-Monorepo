@@ -1,20 +1,22 @@
-"""Compile one final proposal from approved section drafts.
+"""Compile a client proposal and a separate internal review record.
 
 The compiler is deterministic. It does not call a model, and it does not
 rewrite, summarize, or reorder approved section text. The same stored inputs
-produce the same Markdown bytes. ``generated_at`` lives on the row, not in
-the document.
+produce the same Markdown bytes for each artifact. ``generated_at`` lives on
+the row, not in either artifact.
 
-Guideline checks use the Part 2 evaluator. The chat passed to it answers
-the evaluator's yes/no prompts with false, so exact-phrase and numeric rules
-still run and no model is called. Those results are appended after the check
+The client proposal contains only what a client may see. The internal review
+record holds the ticket id, annual value, approvals, arbitration, CEO rows,
+and guideline results. Guideline checks run on proposal section text only,
+never on the review record, ticket id, or timestamps. Results are recorded
 and do not block completion.
 
 ``synthesize_document`` re-reads readiness under a completion advisory lock
-that is not the ``start_approval`` lock. It commits the document, then sets
-``done``. A crash between those commits leaves the document in place and the
-ticket in ``waiting_for_approval``. The next call marks ``done`` and does not
-insert another row.
+that is not the ``start_approval`` lock. It commits both artifacts, then sets
+``done``. A crash between those commits leaves the row in place and the ticket
+in ``waiting_for_approval``. The next call marks ``done`` and does not insert
+another row. Rows already stored in the older single-document format are not
+rewritten by any production path.
 """
 
 from __future__ import annotations
@@ -43,6 +45,7 @@ from data.pipelines.rfp_intake.db import session
 from data.pipelines.rfp_intake.models import DepartmentSection, RfpMetadata, Ticket
 from data.pipelines.rfp_response.config import reference_fx_cop_per_usd
 from data.pipelines.rfp_response.evaluators.guidelines import evaluate_guidelines
+from data.pipelines.rfp_response.handoff import ticket_part1_text
 
 DEPARTMENT_ORDER = ("marketing", "operaciones", "procurement", "training")
 _TRIGGER_ORDER = ("cost-vs-feasibility", "setup-sla-breach", "ceo-threshold")
@@ -64,9 +67,20 @@ class StoredDocument:
     sections: list[dict[str, str]]
     document_markdown: str
     content_sha256: str
+    review_markdown: str | None
+    review_sha256: str | None
     total_estimated_value: Decimal | None
     value_source: str | None
     generated_at: datetime
+
+
+@dataclass(frozen=True)
+class CompiledArtifacts:
+    proposal_markdown: str
+    review_markdown: str
+    sections: list[dict[str, str]]
+    amount_usd: Decimal
+    value_source: str
 
 
 def _utcnow() -> datetime:
@@ -219,32 +233,109 @@ def _iso(value: datetime | None) -> str:
     return value.isoformat()
 
 
-def _guideline_lines(checked: str, *, handoff: str, client_name: str | None, rate: float | None) -> list[str]:
-    result = evaluate_guidelines(
-        checked,
-        handoff=handoff,
-        client_name=client_name,
-        model_open_questions=[],
-        fx_rate=rate,
-        chat=_no_model_chat,
-    )
-    lines = [
-        "### Guideline checks",
-        "",
-        "These checks are recorded and are not blocking.",
-        f"- passed: {str(bool(result.passed)).lower()}",
-    ]
-    if result.rule_ids:
-        lines.append("- rule_ids: " + ", ".join(result.rule_ids))
-    else:
-        lines.append("- rule_ids: none")
-    if result.violations:
-        lines.append("- violations:")
-        for item in result.violations:
-            lines.append(f"  - {item}")
-    else:
-        lines.append("- violations: none")
-    return lines
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _part2_compliance(evaluation: dict[str, Any]) -> tuple[list[str], list[str]]:
+    compliance = evaluation.get("compliance")
+    if not isinstance(compliance, dict):
+        return [], []
+    rule_ids = [str(item) for item in (compliance.get("rule_ids") or [])]
+    violations = [str(item) for item in (compliance.get("violations") or [])]
+    return rule_ids, violations
+
+
+def _guideline_findings(
+    ordered: list[str],
+    drafts: dict[str, str],
+    evaluations: dict[str, dict[str, Any]],
+    *,
+    handoff: str,
+    client_name: str | None,
+    rate: float | None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Run Part 2 rules on each section draft. Never on the review record."""
+    raw: list[dict[str, Any]] = []
+    for department_id in ordered:
+        draft = drafts.get(department_id) or ""
+        result = evaluate_guidelines(
+            draft,
+            handoff=handoff,
+            client_name=client_name,
+            model_open_questions=[],
+            fx_rate=rate,
+            chat=_no_model_chat,
+        )
+        for rule_id, violation in zip(result.rule_ids, result.violations, strict=False):
+            raw.append(
+                {
+                    "department_id": department_id,
+                    "rule_id": str(rule_id),
+                    "violation": str(violation),
+                }
+            )
+        # Keep zip lengths aligned when a result is uneven.
+        for rule_id in result.rule_ids[len(result.violations) :]:
+            raw.append(
+                {
+                    "department_id": department_id,
+                    "rule_id": str(rule_id),
+                    "violation": str(rule_id),
+                }
+            )
+
+    deduped: list[dict[str, Any]] = []
+    index: dict[tuple[str, str, str], int] = {}
+    for item in raw:
+        key = (item["department_id"], item["rule_id"], item["violation"])
+        if key in index:
+            continue
+        index[key] = len(deduped)
+        deduped.append(item)
+
+    by_department: dict[str, list[dict[str, Any]]] = {department_id: [] for department_id in ordered}
+    for item in deduped:
+        by_department.setdefault(item["department_id"], []).append(item)
+
+    reconciliations: list[str] = []
+    for department_id in ordered:
+        part2_ids, part2_violations = _part2_compliance(evaluations.get(department_id) or {})
+        recheck = by_department.get(department_id) or []
+        recheck_ids = [item["rule_id"] for item in recheck]
+        recheck_violations = [item["violation"] for item in recheck]
+        only_part2 = [rule for rule in part2_ids if rule not in recheck_ids]
+        only_recheck = [rule for rule in recheck_ids if rule not in part2_ids]
+        shared = [rule for rule in recheck_ids if rule in part2_ids]
+        reasons: list[str] = []
+        if shared:
+            reasons.append(
+                "confirmed by both Part 2 and the re-check: " + ", ".join(shared)
+            )
+        if only_part2:
+            reasons.append(
+                "recorded by Part 2 only (not repeated by this deterministic re-check): "
+                + ", ".join(only_part2)
+                + ". Part 2 may have used model wording checks or an earlier draft."
+            )
+        if only_recheck:
+            reasons.append(
+                "new in this re-check: "
+                + ", ".join(only_recheck)
+                + ". The re-check answers Part 2 yes/no prompts as false, so missing "
+                "exact pillar phrases fail closed, and open setup wording is not "
+                "invented as a breach."
+            )
+        if not part2_ids and not recheck_ids:
+            reasons.append("neither Part 2 nor the re-check recorded a guideline failure")
+        if part2_violations and not recheck_violations and not only_part2:
+            reasons.append("Part 2 stored violation text that the re-check did not repeat")
+        reconciliations.append(
+            f"- {department_id}: Part 2 rule_ids={part2_ids or ['none']}; "
+            f"re-check rule_ids={recheck_ids or ['none']}. "
+            + " ".join(reasons)
+        )
+    return deduped, reconciliations
 
 
 def _load_compile_inputs(ticket_id: UUID) -> dict[str, Any]:
@@ -276,7 +367,9 @@ def _load_compile_inputs(ticket_id: UUID) -> dict[str, Any]:
             if row.department_id is None and row.actor == CEO_NAME
         ]
         ceo.sort(key=lambda row: (row.created_at, str(row.decision_id)))
-        payload = {
+        payload = dict(ticket.synthesizer_payload or {})
+        handoff = ticket_part1_text(meta=meta, sections=sections, payload=payload)
+        compile_payload = {
             "ordered": ordered,
             "drafts": {
                 department_id: by_id[department_id].draft_content or ""
@@ -298,6 +391,7 @@ def _load_compile_inputs(ticket_id: UUID) -> dict[str, Any]:
             "scope": None if meta is None else meta.scope,
             "deadline": None if meta is None else meta.deadline,
             "budget_range": None if meta is None else meta.budget_range,
+            "handoff": handoff,
             "ceo": [
                 {
                     "decision": row.decision,
@@ -310,24 +404,20 @@ def _load_compile_inputs(ticket_id: UUID) -> dict[str, Any]:
             ],
         }
     facts: dict[str, list[dict[str, Any]]] = {}
-    for department_id in payload["ordered"]:
+    for department_id in compile_payload["ordered"]:
         refresh_section_facts(ticket_id, department_id)
         facts[department_id] = current_section_facts(ticket_id, department_id)
-    payload["facts"] = facts
+    compile_payload["facts"] = facts
     estimate = estimate_ticket_annual_value(ticket_id)
-    payload["estimate"] = estimate
-    payload["records"] = {
+    compile_payload["estimate"] = estimate
+    compile_payload["records"] = {
         row["trigger_id"]: row for row in latest_records(ticket_id)
     }
-    return payload
+    return compile_payload
 
 
-def render_final_document(ticket_id: UUID | str) -> tuple[str, list[dict[str, str]], Decimal, str]:
-    """Build the Markdown, the stored sections, the USD amount, and its source.
-
-    Does not write. Raises ``SynthesisBlocked`` when the annual value is unknown
-    so the body never receives a filled-in figure.
-    """
+def render_artifacts(ticket_id: UUID | str) -> CompiledArtifacts:
+    """Build the client proposal and the internal review record. Does not write."""
     ticket = _as_uuid(ticket_id)
     data = _load_compile_inputs(ticket)
     estimate = data["estimate"]
@@ -339,7 +429,8 @@ def render_final_document(ticket_id: UUID | str) -> tuple[str, list[dict[str, st
         raise SynthesisBlocked(["annual_value_unknown"])
     ordered: list[str] = data["ordered"]
     rate = reference_fx_cop_per_usd()
-    header = [
+
+    proposal_lines = [
         "# Final proposal",
         "",
         f"- Client: {_provided(data['client_name'])}",
@@ -347,11 +438,45 @@ def render_final_document(ticket_id: UUID | str) -> tuple[str, list[dict[str, st
         f"- Service type: {_provided(data['service_type'])}",
         f"- Scope: {_provided(data['scope'])}",
         f"- Deadline: {_provided(data['deadline'])}",
-        f"- Ticket: {ticket}",
         "",
         "## Offer validity",
         "",
         _offer_validity(data["facts"], ordered),
+        "",
+    ]
+    sections: list[dict[str, str]] = []
+    for department_id in ordered:
+        draft = data["drafts"][department_id]
+        sections.append({"department_id": department_id, "draft_content": draft})
+        proposal_lines.append(f"## {department_id}")
+        proposal_lines.append("")
+        if draft:
+            proposal_lines.append(draft)
+            if not draft.endswith("\n"):
+                proposal_lines.append("")
+        else:
+            proposal_lines.append("")
+    proposal = "\n".join(proposal_lines).rstrip() + "\n"
+
+    findings, reconciliations = _guideline_findings(
+        ordered,
+        data["drafts"],
+        data["evaluations"],
+        handoff=data["handoff"],
+        client_name=data["client_name"],
+        rate=rate,
+    )
+    reviewed = [
+        department_id
+        for department_id in ordered
+        if bool(data["evaluations"][department_id].get("needs_human_review"))
+    ]
+    review_lines = [
+        "# Internal review record",
+        "",
+        "This document is internal. It is not part of the client proposal.",
+        "",
+        f"- Ticket: {ticket}",
         "",
         "## Estimated annual contract value",
         "",
@@ -359,53 +484,31 @@ def render_final_document(ticket_id: UUID | str) -> tuple[str, list[dict[str, st
         f"- Source: {_source_line(source, estimate.actor)}",
         f"- COP equivalent: {_cop_line(amount, rate)}",
         "",
-    ]
-    body: list[str] = list(header)
-    sections: list[dict[str, str]] = []
-    for department_id in ordered:
-        draft = data["drafts"][department_id]
-        sections.append({"department_id": department_id, "draft_content": draft})
-        body.append(f"## {department_id}")
-        body.append("")
-        if draft:
-            body.append(draft)
-            if not draft.endswith("\n"):
-                body.append("")
-        else:
-            body.append("")
-    reviewed = [
-        department_id
-        for department_id in ordered
-        if bool(data["evaluations"][department_id].get("needs_human_review"))
-    ]
-    appendix = [
-        "## Review appendix",
-        "",
-        "### Department approvals",
+        "## Department approvals",
         "",
     ]
     for department_id in ordered:
-        appendix.append(
+        review_lines.append(
             f"- {department_id}: {_provided(data['approvers'][department_id])} "
             f"at {_iso(data['approved_at'][department_id])}"
         )
-    appendix.extend(["", "### Human review after exhausted iterations", ""])
+    review_lines.extend(["", "## Human review after exhausted iterations", ""])
     if reviewed:
-        appendix.extend(f"- {department_id}" for department_id in reviewed)
+        review_lines.extend(f"- {department_id}" for department_id in reviewed)
     else:
-        appendix.append("- none")
-    appendix.extend(["", "### Arbitration", ""])
+        review_lines.append("- none")
+    review_lines.extend(["", "## Arbitration", ""])
     for trigger_id in _TRIGGER_ORDER:
         record = data["records"].get(trigger_id)
         if record is None:
-            appendix.append(f"- {trigger_id}: not recorded")
+            review_lines.append(f"- {trigger_id}: not recorded")
             continue
         reason = (record.get("evidence") or {}).get("reason") or _NOT_PROVIDED
-        appendix.append(
+        review_lines.append(
             f"- {trigger_id}: outcome {record['outcome']}; "
             f"resolution {record['resolution']}; reason {reason}"
         )
-    appendix.extend(["", "### CEO decision", ""])
+    review_lines.extend(["", "## CEO decision", ""])
     if data["ceo"]:
         for row in data["ceo"]:
             amount_text = _money_text(row["annual_value_usd"]) or _NOT_PROVIDED
@@ -415,32 +518,54 @@ def render_final_document(ticket_id: UUID | str) -> tuple[str, list[dict[str, st
             )
             if row["comment"]:
                 line += f"; comment: {row['comment']}"
-            appendix.append(line)
+            review_lines.append(line)
     elif estimate.threshold == "above_threshold":
-        appendix.append("- not recorded")
+        review_lines.append("- not recorded")
     else:
-        appendix.append("- not required")
-    checked = "\n".join(body + appendix).rstrip() + "\n"
-    handoff_parts = [
-        data["client_name"],
-        data["location"],
-        data["service_type"],
-        data["scope"],
-        data["deadline"],
-        data["budget_range"],
-        f"{format(amount, 'f')} USD",
-    ]
-    if estimate.actor:
-        handoff_parts.append(estimate.actor)
-    handoff = "\n".join(part.strip() for part in handoff_parts if isinstance(part, str) and part.strip())
-    guideline = _guideline_lines(
-        checked,
-        handoff=handoff,
-        client_name=data["client_name"],
-        rate=rate,
+        review_lines.append("- not required")
+
+    passed = not findings
+    review_lines.extend(
+        [
+            "",
+            "## Guideline checks",
+            "",
+            "These checks are recorded and are not blocking.",
+            "They were run on the approved section text in the client proposal only.",
+            f"- passed: {str(passed).lower()}",
+            "",
+            "### Findings",
+            "",
+        ]
     )
-    document = "\n".join(body + appendix + [""] + guideline).rstrip() + "\n"
-    return document, sections, amount, source
+    if findings:
+        for item in findings:
+            review_lines.append(
+                f"- {item['department_id']} / {item['rule_id']}: {item['violation']}"
+            )
+    else:
+        review_lines.append("- none")
+    review_lines.extend(["", "### Reconciliation with Part 2", ""])
+    review_lines.extend(reconciliations)
+    review = "\n".join(review_lines).rstrip() + "\n"
+    return CompiledArtifacts(
+        proposal_markdown=proposal,
+        review_markdown=review,
+        sections=sections,
+        amount_usd=amount,
+        value_source=source,
+    )
+
+
+def render_final_document(ticket_id: UUID | str) -> tuple[str, list[dict[str, str]], Decimal, str]:
+    """Compatibility wrapper: returns the client proposal and value fields."""
+    compiled = render_artifacts(ticket_id)
+    return (
+        compiled.proposal_markdown,
+        compiled.sections,
+        compiled.amount_usd,
+        compiled.value_source,
+    )
 
 
 def _copy_document(row: FinalDocument) -> StoredDocument:
@@ -449,10 +574,16 @@ def _copy_document(row: FinalDocument) -> StoredDocument:
         sections=list(row.sections or []),
         document_markdown=row.document_markdown or "",
         content_sha256=row.content_sha256 or "",
+        review_markdown=row.review_markdown,
+        review_sha256=row.review_sha256,
         total_estimated_value=_money(row.total_estimated_value),
         value_source=row.value_source,
         generated_at=row.generated_at,
     )
+
+
+def _has_proposal(row: FinalDocument | StoredDocument) -> bool:
+    return bool(row.document_markdown and row.content_sha256)
 
 
 def _stored(ticket_id: UUID) -> StoredDocument | None:
@@ -467,12 +598,10 @@ def _stored(ticket_id: UUID) -> StoredDocument | None:
 
 def _insert_document(
     ticket_id: UUID,
-    markdown: str,
-    sections: list[dict[str, str]],
-    amount: Decimal,
-    source: str,
+    compiled: CompiledArtifacts,
 ) -> tuple[StoredDocument, bool]:
-    digest = hashlib.sha256(markdown.encode("utf-8")).hexdigest()
+    proposal_hash = _digest(compiled.proposal_markdown)
+    review_hash = _digest(compiled.review_markdown)
     with session() as db:
         existing = db.exec(
             select(FinalDocument).where(FinalDocument.ticket_id == ticket_id)
@@ -481,11 +610,13 @@ def _insert_document(
             return _copy_document(existing), False
         row = FinalDocument.create(
             ticket_id=ticket_id,
-            sections=sections,
-            document_markdown=markdown,
-            content_sha256=digest,
-            total_estimated_value=amount,
-            value_source=source,
+            sections=compiled.sections,
+            document_markdown=compiled.proposal_markdown,
+            content_sha256=proposal_hash,
+            review_markdown=compiled.review_markdown,
+            review_sha256=review_hash,
+            total_estimated_value=compiled.amount_usd,
+            value_source=compiled.value_source,
             generated_at=_utcnow(),
         )
         db.add(row)
@@ -517,11 +648,11 @@ def synthesize_document(
     database_url: str,
     on_document_stored: Callable[[], None] | None = None,
 ) -> StoredDocument:
-    """Store one document and then set ``done``.
+    """Store the proposal and review record, then set ``done``.
 
     Re-checks readiness from stored state. A second call returns the same row.
-    ``on_document_stored`` runs after the document commit and before ``done``,
-    so a failure there is the crash window the next call recovers.
+    An existing row is never rewritten, including older single-document rows.
+    ``on_document_stored`` runs after the document commit and before ``done``.
     """
     ticket = _as_uuid(ticket_id)
     with _completion_lock(database_url, ticket):
@@ -532,12 +663,12 @@ def synthesize_document(
             status = current.status
         existing = _stored(ticket)
         if status == "done":
-            if existing is not None and existing.document_markdown:
+            if existing is not None and _has_proposal(existing):
                 return existing
             raise DomainConstraintError(
                 "ticket is done; further approval changes are refused"
             )
-        if existing is not None and existing.document_markdown:
+        if existing is not None and _has_proposal(existing):
             ready, reasons = readiness_reasons(ticket)
             if not ready:
                 raise SynthesisBlocked(reasons)
@@ -549,8 +680,8 @@ def synthesize_document(
         ready, reasons = readiness_reasons(ticket)
         if not ready:
             raise SynthesisBlocked(reasons)
-        markdown, sections, amount, source = render_final_document(ticket)
-        stored, created = _insert_document(ticket, markdown, sections, amount, source)
+        compiled = render_artifacts(ticket)
+        stored, created = _insert_document(ticket, compiled)
         if created and on_document_stored is not None:
             on_document_stored()
         _mark_done(ticket)
@@ -668,6 +799,7 @@ def approval_overview(ticket_id: UUID | str, *, database_url: str) -> dict[str, 
             for row in sorted(decisions, key=lambda item: (item.created_at, str(item.decision_id)))
         ]
         doc_hash = None if document is None else document.content_sha256
+        review_hash = None if document is None else document.review_sha256
         doc_at = None if document is None or document.generated_at is None else document.generated_at.isoformat()
         doc_markdown = None if document is None else document.document_markdown
     pauses: dict[str, dict[str, Any]] = {}
@@ -739,6 +871,7 @@ def approval_overview(ticket_id: UUID | str, *, database_url: str) -> dict[str, 
     above = None
     if estimate.evaluable:
         above = estimate.threshold == "above_threshold"
+    available = status == "done" and bool(doc_markdown)
     return {
         "ticket_id": str(ticket),
         "status": status,
@@ -752,9 +885,10 @@ def approval_overview(ticket_id: UUID | str, *, database_url: str) -> dict[str, 
             "above_threshold": above,
         },
         "final_document": {
-            "available": status == "done" and bool(doc_markdown),
-            "content_sha256": doc_hash if status == "done" and doc_markdown else None,
-            "generated_at": doc_at if status == "done" and doc_markdown else None,
+            "available": available,
+            "content_sha256": doc_hash if available else None,
+            "review_sha256": review_hash if available else None,
+            "generated_at": doc_at if available else None,
         },
         "ceo_gate": {
             "awaiting_decision": ceo_payload is not None,

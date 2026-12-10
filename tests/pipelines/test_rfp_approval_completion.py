@@ -43,6 +43,7 @@ from data.pipelines.rfp_approval.models import (  # noqa: E402
 )
 from data.pipelines.rfp_approval.synthesize import (  # noqa: E402
     SynthesisBlocked,
+    render_artifacts,
     render_final_document,
     synthesize_document,
 )
@@ -197,14 +198,18 @@ def _record(ticket_id, trigger_id: str, resolution: str) -> None:
 
 def test_resynthesis_is_byte_identical(engine) -> None:
     ticket_id = _ready()
-    first_text, _, _, _ = render_final_document(ticket_id)
-    second_text, _, _, _ = render_final_document(ticket_id)
-    assert first_text == second_text
-    assert first_text.encode("utf-8") == second_text.encode("utf-8")
+    first = render_artifacts(ticket_id)
+    second = render_artifacts(ticket_id)
+    assert first.proposal_markdown == second.proposal_markdown
+    assert first.review_markdown == second.review_markdown
+    assert first.proposal_markdown.encode("utf-8") == second.proposal_markdown.encode("utf-8")
+    assert first.review_markdown.encode("utf-8") == second.review_markdown.encode("utf-8")
     stored = synthesize_document(ticket_id, database_url=_url())
     again = synthesize_document(ticket_id, database_url=_url())
-    assert stored.document_markdown == again.document_markdown == first_text
+    assert stored.document_markdown == again.document_markdown == first.proposal_markdown
+    assert stored.review_markdown == again.review_markdown == first.review_markdown
     assert stored.content_sha256 == again.content_sha256
+    assert stored.review_sha256 == again.review_sha256
     assert stored.generated_at == again.generated_at
     assert len(_rows(ticket_id)) == 1
 
@@ -212,22 +217,62 @@ def test_resynthesis_is_byte_identical(engine) -> None:
 def test_approved_text_is_included_verbatim(engine) -> None:
     draft = "KEEP THIS EXACTLY — second line.\nDo not paraphrase."
     ticket_id = _ready({"marketing": draft})
-    document, sections, _, _ = render_final_document(ticket_id)
-    assert sections == [{"department_id": "marketing", "draft_content": draft}]
-    assert f"## marketing\n\n{draft}" in document
+    compiled = render_artifacts(ticket_id)
+    assert compiled.sections == [{"department_id": "marketing", "draft_content": draft}]
+    assert f"## marketing\n\n{draft}" in compiled.proposal_markdown
 
 
 def test_absent_metadata_is_not_filled_in(engine) -> None:
     ticket_id = _ready({"marketing": "KEEP THIS EXACTLY — second line."})
-    document, _, _, _ = render_final_document(ticket_id)
-    assert "- Client: Andes Tech Solutions" in document
-    assert "- Location: not provided" in document
-    assert "- Service type: not provided" in document
-    assert "- Scope: not provided" in document
-    assert "- Deadline: not provided" in document
-    assert "- Ticket: " + str(ticket_id) in document
+    proposal = render_artifacts(ticket_id).proposal_markdown
+    assert "- Client: Andes Tech Solutions" in proposal
+    assert "- Location: not provided" in proposal
+    assert "- Service type: not provided" in proposal
+    assert "- Scope: not provided" in proposal
+    assert "- Deadline: not provided" in proposal
+    assert f"- Ticket: {ticket_id}" not in proposal
     for invented in ("Medellín", "Bogotá", "Miami", "Miami Beach"):
-        assert invented not in document
+        assert invented not in proposal
+
+
+def test_proposal_excludes_internal_fields(engine) -> None:
+    ticket_id = _ready()
+    with session() as db:
+        db.add(
+            ApprovalDecision.create(
+                ticket_id=ticket_id,
+                department_id=None,
+                decision="approved",
+                actor=CEO_NAME,
+                comment="Internal CEO note.",
+                annual_value_usd=Decimal("10000.00"),
+                created_at=_WHEN,
+            )
+        )
+        db.commit()
+    compiled = render_artifacts(ticket_id)
+    proposal = compiled.proposal_markdown
+    review = compiled.review_markdown
+    for banned in (
+        str(ticket_id),
+        "Camila Ospina",
+        "Mariana Restrepo",
+        "Internal CEO note",
+        "cost-vs-feasibility",
+        "Guideline checks",
+        "parsed from the client budget",
+        "entered manually",
+        "Estimated annual contract value",
+        "Review appendix",
+        "Internal review record",
+    ):
+        assert banned not in proposal
+    assert f"- Ticket: {ticket_id}" in review
+    assert "Internal review record" in review
+    assert "Camila Ospina" in review
+    assert "Estimated annual contract value" in review
+    assert "cost-vs-feasibility" in review
+    assert "Guideline checks" in review
 
 
 def test_offer_validity_is_stated_once_or_recorded_missing(engine) -> None:
@@ -237,13 +282,12 @@ def test_offer_validity_is_stated_once_or_recorded_missing(engine) -> None:
             "operaciones": "Our offer is valid for 30 days.",
         }
     )
-    agreed_text, _, _, _ = render_final_document(agreed)
-    agreed_head = agreed_text.split("## marketing")[0]
+    agreed_head = render_artifacts(agreed).proposal_markdown.split("## marketing")[0]
     assert "30 days" in agreed_head
     assert agreed_head.count("30 days") == 1
 
     missing = _ready({"marketing": "No period is given."})
-    missing_head = render_final_document(missing)[0].split("## marketing")[0]
+    missing_head = render_artifacts(missing).proposal_markdown.split("## marketing")[0]
     assert "not stated" in missing_head
 
     split = _ready(
@@ -252,7 +296,7 @@ def test_offer_validity_is_stated_once_or_recorded_missing(engine) -> None:
             "operaciones": "The offer is valid for 15 days.",
         }
     )
-    split_head = render_final_document(split)[0].split("## marketing")[0]
+    split_head = render_artifacts(split).proposal_markdown.split("## marketing")[0]
     assert "sections do not state one period" in split_head
     assert "- marketing: 30 days" in split_head
     assert "- operaciones: 15 days" in split_head
@@ -265,20 +309,22 @@ def test_department_order_is_fixed_and_inactive_departments_are_omitted(engine) 
             "marketing": "Marketing text.",
         }
     )
-    document, sections, _, _ = render_final_document(ticket_id)
-    assert [row["department_id"] for row in sections] == ["marketing", "training"]
-    assert document.index("## marketing") < document.index("## training")
-    assert "## operaciones" not in document
-    assert "## procurement" not in document
+    compiled = render_artifacts(ticket_id)
+    assert [row["department_id"] for row in compiled.sections] == ["marketing", "training"]
+    assert compiled.proposal_markdown.index("## marketing") < compiled.proposal_markdown.index(
+        "## training"
+    )
+    assert "## operaciones" not in compiled.proposal_markdown
+    assert "## procurement" not in compiled.proposal_markdown
 
 
 def test_cop_equivalent_uses_only_a_configured_rate(engine, monkeypatch: pytest.MonkeyPatch) -> None:
     ticket_id = _ready()
     monkeypatch.setenv("RFP_FX_COP_PER_USD", "4000")
-    with_rate, _, _, _ = render_final_document(ticket_id)
+    with_rate = render_artifacts(ticket_id).review_markdown
     assert "40000000.00 COP (reference conversion at 4000 COP per 1 USD)" in with_rate
     monkeypatch.delenv("RFP_FX_COP_PER_USD")
-    without, _, _, _ = render_final_document(ticket_id)
+    without = render_artifacts(ticket_id).review_markdown
     assert "- COP equivalent: not available" in without
     assert "reference conversion" not in without
     assert with_rate != without
@@ -287,9 +333,24 @@ def test_cop_equivalent_uses_only_a_configured_rate(engine, monkeypatch: pytest.
 def test_guideline_results_are_recorded_and_do_not_block(engine) -> None:
     ticket_id = _ready()
     stored = synthesize_document(ticket_id, database_url=_url())
-    assert "These checks are recorded and are not blocking." in stored.document_markdown
-    assert "- passed: false" in stored.document_markdown
+    assert "These checks are recorded and are not blocking." in (stored.review_markdown or "")
+    assert "- passed: false" in (stored.review_markdown or "")
+    assert "Guideline checks" not in stored.document_markdown
+    assert "marketing /" in (stored.review_markdown or "")
+    assert "Reconciliation with Part 2" in (stored.review_markdown or "")
     assert _status(ticket_id) == "done"
+
+
+def test_guideline_recheck_ignores_ids_and_timestamps(engine) -> None:
+    ticket_id = _ready({"marketing": "The offer is valid for 30 days. Consistent quality."})
+    compiled = render_artifacts(ticket_id)
+    review = compiled.review_markdown
+    assert str(ticket_id) in review
+    assert "2026-01-02T03:04:05" in review
+    findings = review.split("### Findings", 1)[1].split("### Reconciliation", 1)[0]
+    assert str(ticket_id) not in findings
+    assert "2026-01-02" not in findings
+    assert "03:04:05" not in findings
 
 
 @pytest.mark.parametrize(
@@ -400,9 +461,11 @@ def test_completion_runs_after_the_last_department_approval(engine) -> None:
     rows = _rows(ticket_id)
     assert len(rows) == 1
     assert draft in (rows[0].document_markdown or "")
-    assert "cost-vs-feasibility: outcome" in (rows[0].document_markdown or "")
+    assert "cost-vs-feasibility: outcome" not in (rows[0].document_markdown or "")
+    assert "cost-vs-feasibility: outcome" in (rows[0].review_markdown or "")
     assert rows[0].value_source == "budget_range"
     assert rows[0].total_estimated_value == Decimal("10000.00")
+    assert rows[0].review_sha256
 
 
 def test_completion_runs_after_the_ceo_approval(engine) -> None:
@@ -454,9 +517,14 @@ def test_completion_runs_after_the_ceo_approval(engine) -> None:
         chat=_chat(draft),
     )
     assert _status(ticket_id) == "done"
-    document = _rows(ticket_id)[0].document_markdown or ""
-    assert f"approved by {CEO_NAME} for 80000.00 USD" in document
-    assert "Approved for this value." in document
+    row = _rows(ticket_id)[0]
+    proposal = row.document_markdown or ""
+    review = row.review_markdown or ""
+    assert f"approved by {CEO_NAME} for 80000.00 USD" not in proposal
+    assert "Approved for this value." not in proposal
+    assert f"approved by {CEO_NAME} for 80000.00 USD" in review
+    assert "Approved for this value." in review
+    assert "not_evaluable" in review
 
 
 def test_crash_between_document_and_done_is_recovered(engine) -> None:
@@ -475,7 +543,9 @@ def test_crash_between_document_and_done_is_recovered(engine) -> None:
     assert _status(ticket_id) == "done"
     assert len(_rows(ticket_id)) == 1
     assert recovered.content_sha256 == crashed[0].content_sha256
+    assert recovered.review_sha256 == crashed[0].review_sha256
     assert recovered.document_markdown == crashed[0].document_markdown
+    assert recovered.review_markdown == crashed[0].review_markdown
 
 
 def test_concurrent_completion_stores_one_document(engine) -> None:
@@ -495,6 +565,7 @@ def test_done_refuses_later_approval_changes(engine) -> None:
     ticket_id = _ready()
     stored = synthesize_document(ticket_id, database_url=_url())
     before = stored.document_markdown
+    before_review = stored.review_markdown
     with pytest.raises(DomainConstraintError, match=DONE_REFUSAL):
         resume_approval(
             ticket_id,
@@ -534,4 +605,81 @@ def test_done_refuses_later_approval_changes(engine) -> None:
     assert _status(ticket_id) == "done"
     assert len(_rows(ticket_id)) == 1
     assert _rows(ticket_id)[0].document_markdown == before
+    assert _rows(ticket_id)[0].review_markdown == before_review
     assert _section(ticket_id, "marketing").approval_status == "approved"
+
+
+def test_example_artifacts_for_above_threshold_ceo_and_not_evaluable(engine) -> None:
+    draft = (
+        "KEEP THIS EXACTLY — second line.\n"
+        "The offer is valid for 30 days. Consistent quality, warm experience, "
+        "and speed of service."
+    )
+    with session() as db:
+        ticket = Ticket.create(
+            raw_pdf_path="data/raw/rfp/approval.pdf",
+            synthesizer_payload={"departments_needed": ["marketing"]},
+        )
+        ticket.set_part2_status("under_evaluation")
+        db.add(ticket)
+        db.flush()
+        db.add(
+            RfpMetadata.create(
+                ticket_id=ticket.ticket_id,
+                client_name="Sunset Bay Resorts",
+                location="Florida",
+                service_type="Concession",
+                scope="Three properties",
+                deadline="September 2, 2026",
+                departments_needed=["marketing"],
+                budget_range="$80,000 USD",
+            )
+        )
+        db.add(
+            DepartmentSection.create(
+                ticket_id=ticket.ticket_id,
+                department_id="marketing",
+                draft_content=draft,
+                evaluation_results={
+                    "needs_human_review": False,
+                    "compliance": {
+                        "pass": False,
+                        "rule_ids": ["GUIDELINE_OFFER_VALIDITY_30_DAYS"],
+                        "violations": ["Offer must state a 30-day validity."],
+                    },
+                },
+            )
+        )
+        db.commit()
+        ticket_id = ticket.ticket_id
+    start_approval(ticket_id, database_url=_url(), chat=_chat(draft))
+    resume_approval(
+        ticket_id,
+        "marketing",
+        "approve",
+        DEPARTMENTS["marketing"].owner,
+        database_url=_url(),
+        chat=_chat(draft),
+    )
+    submit_ceo_decision(
+        ticket_id,
+        "approve",
+        CEO_NAME,
+        annual_value_usd=Decimal("80000.00"),
+        comment="Approved for this value.",
+        database_url=_url(),
+        chat=_chat(draft),
+    )
+    row = _rows(ticket_id)[0]
+    print("EXAMPLE_PROPOSAL_BEGIN")
+    print(row.document_markdown)
+    print("EXAMPLE_PROPOSAL_END")
+    print("EXAMPLE_REVIEW_BEGIN")
+    print(row.review_markdown)
+    print("EXAMPLE_REVIEW_END")
+    assert "Sunset Bay Resorts" in (row.document_markdown or "")
+    assert f"- Ticket: {ticket_id}" not in (row.document_markdown or "")
+    assert f"- Ticket: {ticket_id}" in (row.review_markdown or "")
+    assert f"approved by {CEO_NAME} for 80000.00 USD" in (row.review_markdown or "")
+    assert "not_evaluable" in (row.review_markdown or "")
+    assert "Reconciliation with Part 2" in (row.review_markdown or "")
