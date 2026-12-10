@@ -124,13 +124,26 @@ class SchemaPinnedSaver(PostgresSaver):
 
 
 def ensure_checkpoint_schema(database_url: str) -> None:
-    """Create ``rfp_checkpoint`` if it is missing. Does not touch other schemas."""
+    """Create ``rfp_checkpoint`` if it is missing. Does not touch other schemas.
+
+    Concurrent callers (parallel department starts right after a schema drop)
+    can still race ``CREATE SCHEMA IF NOT EXISTS`` and raise UniqueViolation;
+    treat that as success when the schema is present.
+    """
     with psycopg.connect(database_url, autocommit=True) as conn:
-        conn.execute(
-            sql.SQL("create schema if not exists {}").format(
-                sql.Identifier(CHECKPOINT_SCHEMA)
+        try:
+            conn.execute(
+                sql.SQL("create schema if not exists {}").format(
+                    sql.Identifier(CHECKPOINT_SCHEMA)
+                )
             )
-        )
+        except psycopg.errors.UniqueViolation:
+            exists = conn.execute(
+                "select 1 from pg_namespace where nspname = %s",
+                (CHECKPOINT_SCHEMA,),
+            ).fetchone()
+            if exists is None:
+                raise
 
 
 @contextmanager
