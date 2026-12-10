@@ -11,6 +11,7 @@ from sqlalchemy.engine import Engine
 from data.pipelines.rfp_approval.models import (
     ApprovalDecision,
     ApprovalTrace,
+    ArbitrationRecord,
     FinalDocument,
     ManualAnnualValueRow,
     SectionFact,
@@ -27,6 +28,7 @@ _MODELS = (
     FinalDocument,
     ManualAnnualValueRow,
     SectionFact,
+    ArbitrationRecord,
 )
 
 # SQLAlchemy/SQLModel type names → information_schema.data_type values.

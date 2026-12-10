@@ -22,4 +22,5 @@ RFP_MIGRATIONS: tuple[Path, ...] = (
     _MIGRATIONS / "20261210040000_rfp_approval_foundations.sql",
     _MIGRATIONS / "20261210060000_rfp_approval_trace_and_facts.sql",
     _MIGRATIONS / "20261210070000_rfp_section_fact_outcomes.sql",
+    _MIGRATIONS / "20261210080000_rfp_approval_arbitration.sql",
 )

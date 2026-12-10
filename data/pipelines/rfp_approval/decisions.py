@@ -1,6 +1,7 @@
 """Write department approval decisions and attributed manual annual values.
 
-Does not change ticket status, run arbitration, or synthesize a final document.
+Does not change ticket status or synthesize a final document. A manual value
+re-runs the coordinator only when the caller passes a database url.
 """
 
 from __future__ import annotations
@@ -8,12 +9,13 @@ from __future__ import annotations
 import hashlib
 from datetime import datetime, timezone
 from decimal import Decimal
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
-from data.pipelines.rfp_approval.config import CEO_NAME
+from data.pipelines.rfp_approval.config import ARBITRATION_ACTOR, CEO_NAME
 from data.pipelines.rfp_approval.models import (
     RECORDED_DECISIONS,
     ApprovalDecision,
@@ -150,8 +152,14 @@ def record_ceo_decision(
     comment: str | None = None,
     *,
     at: datetime | None = None,
+    annual_value_usd: Decimal | None = None,
+    idempotency_key: str | None = None,
 ) -> ApprovalDecision:
-    """Append a CEO decision. Does not write a department section."""
+    """Append a CEO decision. Does not write a department section.
+
+    ``annual_value_usd`` is the figure the decision was given for. A later
+    estimate that differs from it does not reuse this row.
+    """
     if decision not in RECORDED_DECISIONS:
         raise DomainConstraintError(
             f"invalid decision {decision!r}; expected one of {sorted(RECORDED_DECISIONS)}"
@@ -161,16 +169,104 @@ def record_ceo_decision(
         ticket = db.exec(select(Ticket).where(Ticket.ticket_id == ticket_id)).one_or_none()
         if ticket is None:
             raise DomainConstraintError(f"no ticket {ticket_id}")
+        if idempotency_key:
+            existing = db.exec(
+                select(ApprovalDecision).where(
+                    ApprovalDecision.idempotency_key == idempotency_key
+                )
+            ).one_or_none()
+            if existing is not None:
+                return existing
         row = ApprovalDecision.create(
             ticket_id=ticket_id,
             department_id=None,
             decision=decision,
             actor=CEO_NAME,
             comment=_note(comment),
+            idempotency_key=idempotency_key,
+            annual_value_usd=annual_value_usd,
             created_at=when,
         )
         db.add(row)
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            if not idempotency_key:
+                raise
+            existing = db.exec(
+                select(ApprovalDecision).where(
+                    ApprovalDecision.idempotency_key == idempotency_key
+                )
+            ).one()
+            return existing
+        db.refresh(row)
+        return row
+
+
+def record_arbitration_decision(
+    ticket_id: UUID,
+    department_id: str,
+    comment: str,
+    *,
+    trigger_id: str,
+    arbiter: str,
+    idempotency_key: str,
+    at: datetime | None = None,
+) -> ApprovalDecision:
+    """Force ``changes_requested`` without impersonating the department owner.
+
+    The actor is the arbitration node. The comment names the trigger and the
+    designated arbiter. Prior decision rows stay in the table.
+    """
+    department = assert_department_id(department_id)
+    if trigger_id not in comment or arbiter not in comment:
+        raise DomainConstraintError(
+            "arbitration comment must name the trigger and the designated arbiter"
+        )
+    when = at or _utcnow()
+    with session() as db:
+        section = db.exec(
+            select(DepartmentSection).where(
+                DepartmentSection.ticket_id == ticket_id,
+                DepartmentSection.department_id == department,
+            )
+        ).one_or_none()
+        if section is None:
+            raise DomainConstraintError(
+                f"no {department} section for ticket {ticket_id}"
+            )
+        existing = db.exec(
+            select(ApprovalDecision).where(
+                ApprovalDecision.idempotency_key == idempotency_key
+            )
+        ).one_or_none()
+        if existing is not None:
+            return existing
+        row = ApprovalDecision.create(
+            ticket_id=ticket_id,
+            department_id=department,
+            decision="changes_requested",
+            actor=ARBITRATION_ACTOR,
+            comment=_note(comment),
+            idempotency_key=idempotency_key,
+            created_at=when,
+        )
+        db.add(row)
+        section.approval_status = "changes_requested"
+        section.approver = ARBITRATION_ACTOR
+        section.approved_at = when
+        db.add(section)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            existing = db.exec(
+                select(ApprovalDecision).where(
+                    ApprovalDecision.idempotency_key == idempotency_key
+                )
+            ).one()
+            return existing
         db.refresh(row)
         return row
 
@@ -180,6 +276,8 @@ def record_manual_annual_value(
     amount_usd: Decimal,
     *,
     at: datetime | None = None,
+    database_url: str | None = None,
+    chat: Any | None = None,
 ) -> ManualAnnualValueRow:
     """Append Camila Ospina's manual USD/year figure. Does not invent a number."""
     owner = DEPARTMENTS["marketing"].owner
@@ -203,7 +301,12 @@ def record_manual_annual_value(
         db.add(row)
         db.commit()
         db.refresh(row)
-        return row
+        stored = row
+    if database_url:
+        from data.pipelines.rfp_approval.coordinator import run_coordinator
+
+        run_coordinator(ticket_id, database_url=database_url, chat=chat)
+    return stored
 
 
 def estimate_ticket_annual_value(ticket_id: UUID) -> AnnualValueEstimate:

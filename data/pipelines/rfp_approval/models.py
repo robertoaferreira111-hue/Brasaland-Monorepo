@@ -12,6 +12,7 @@ from sqlalchemy import Boolean, Column, DateTime, Integer, Numeric, Text, Unique
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 
+from data.pipelines.rfp_approval.threads import COORDINATOR_SUFFIX
 from data.pipelines.rfp_intake.constants import (
     APPROVAL_STATUSES,
     assert_department_id,
@@ -34,6 +35,9 @@ class ApprovalDecision(SQLModel, table=True):
     comment: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     idempotency_key: str | None = Field(
         default=None, sa_column=Column(Text, nullable=True, unique=True)
+    )
+    annual_value_usd: Decimal | None = Field(
+        default=None, sa_column=Column(Numeric(14, 2), nullable=True)
     )
     created_at: datetime = Field(
         sa_column=Column(DateTime(timezone=True), nullable=False)
@@ -128,6 +132,8 @@ class ApprovalTrace(SQLModel, table=True):
     @field_validator("department_id")
     @classmethod
     def _trace_department_must_be_known(cls, value: str) -> str:
+        if value == COORDINATOR_SUFFIX:
+            return value
         return assert_department_id(value)
 
 
@@ -185,3 +191,61 @@ class SectionFact(SQLModel, table=True):
     @classmethod
     def _fact_department_must_be_known(cls, value: str) -> str:
         return assert_department_id(value)
+
+
+TRIGGER_IDS = ("cost-vs-feasibility", "setup-sla-breach", "ceo-threshold")
+ARBITRATION_OUTCOMES = ("fired", "not_fired", "not_evaluable")
+ARBITRATION_RESOLUTIONS = (
+    "none",
+    "request_changes",
+    "unresolved_escalated",
+    "blocked_rejection",
+    "awaiting_ceo",
+    "ceo_rejected",
+)
+
+
+class ArbitrationRecord(SQLModel, table=True):
+    """One evaluation of one BRIEFING trigger against one fact version."""
+
+    __tablename__ = "arbitration_records"
+    __table_args__ = {"schema": "rfp_intake"}
+
+    record_id: UUID = Field(default_factory=uuid4, primary_key=True)
+    ticket_id: UUID = Field(foreign_key="rfp_intake.tickets.ticket_id", index=True)
+    trigger_id: str = Field(sa_column=Column(Text, nullable=False))
+    outcome: str = Field(sa_column=Column(Text, nullable=False))
+    evidence: dict[str, Any] = Field(sa_column=Column(JSONB, nullable=False))
+    arbiter: str = Field(sa_column=Column(Text, nullable=False))
+    actor: str = Field(sa_column=Column(Text, nullable=False))
+    resolution: str = Field(sa_column=Column(Text, nullable=False))
+    round: int = Field(sa_column=Column(Integer, nullable=False))
+    escalated: bool = Field(default=False, sa_column=Column(Boolean, nullable=False))
+    escalated_to: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    idempotency_key: str = Field(sa_column=Column(Text, nullable=False, unique=True))
+    created_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+
+    @classmethod
+    def create(cls, **data: Any) -> Self:
+        return cls.model_validate(data)
+
+    @field_validator("trigger_id")
+    @classmethod
+    def _trigger_must_be_known(cls, value: str) -> str:
+        if value not in TRIGGER_IDS:
+            raise ValueError(f"invalid trigger {value!r}")
+        return value
+
+    @field_validator("outcome")
+    @classmethod
+    def _outcome_must_be_known(cls, value: str) -> str:
+        if value not in ARBITRATION_OUTCOMES:
+            raise ValueError(f"invalid arbitration outcome {value!r}")
+        return value
+
+    @field_validator("resolution")
+    @classmethod
+    def _resolution_must_be_known(cls, value: str) -> str:
+        if value not in ARBITRATION_RESOLUTIONS:
+            raise ValueError(f"invalid arbitration resolution {value!r}")
+        return value

@@ -21,6 +21,9 @@ stops further regeneration and sets ``change_limit_reached``.
 ``start_approval`` and ``resume_approval`` are the entry points. A rejection
 ends that department's branch with ``phase='rejected'`` and ``blocking=True``.
 The ticket stays ``waiting_for_approval``. Other departments are not updated.
+
+``force_department_changes`` is the arbitration path. It does not impersonate
+the owner and it does not consume the owner's change-round cap.
 """
 
 from __future__ import annotations
@@ -42,9 +45,11 @@ from sqlmodel import select
 from typing_extensions import TypedDict
 
 from data.pipelines.rfp_approval.checkpointer import SchemaPinnedSaver, open_checkpointer
+from data.pipelines.rfp_approval.config import ARBITRATION_ACTOR
 from data.pipelines.rfp_approval.config import max_change_rounds as configured_change_rounds
 from data.pipelines.rfp_approval.decisions import (
     department_decision_key,
+    record_arbitration_decision,
     record_department_decision,
 )
 from data.pipelines.rfp_approval.facts import refresh_section_facts
@@ -103,6 +108,9 @@ class ApprovalState(TypedDict, total=False):
     actor: str
     comment: str | None
     decision_key: str
+    forced: bool
+    trigger_id: str | None
+    arbiter: str | None
     traces: Annotated[list[dict[str, Any]], _append_traces]
 
 
@@ -185,6 +193,7 @@ def compile_approval_graph(
         decision = resumed.get("decision")
         actor = resumed.get("actor")
         comment = resumed.get("comment")
+        forced = bool(resumed.get("forced"))
         resume_row = _write_trace(
             state,
             node="present",
@@ -207,6 +216,9 @@ def compile_approval_graph(
             "decision": decision,
             "actor": actor,
             "comment": comment,
+            "forced": forced,
+            "trigger_id": resumed.get("trigger_id") if forced else None,
+            "arbiter": resumed.get("arbiter") if forced else None,
             "traces": [pause, resume_row],
         }
 
@@ -222,14 +234,25 @@ def compile_approval_graph(
             draft=state.get("draft") or "",
             change_rounds=int(state.get("change_rounds") or 0),
         )
-        record_department_decision(
-            UUID(state["ticket_id"]),
-            state["department_id"],
-            stored,
-            state["actor"],
-            comment=state.get("comment"),
-            idempotency_key=key,
-        )
+        if state.get("forced"):
+            key = f"arbitration:{state.get('trigger_id')}:{key}"
+            record_arbitration_decision(
+                UUID(state["ticket_id"]),
+                state["department_id"],
+                str(state.get("comment") or ""),
+                trigger_id=str(state.get("trigger_id") or ""),
+                arbiter=str(state.get("arbiter") or ""),
+                idempotency_key=key,
+            )
+        else:
+            record_department_decision(
+                UUID(state["ticket_id"]),
+                state["department_id"],
+                stored,
+                state["actor"],
+                comment=state.get("comment"),
+                idempotency_key=key,
+            )
         trace = _write_trace(
             state,
             node="apply_decision",
@@ -267,7 +290,8 @@ def compile_approval_graph(
     def regenerate(state: ApprovalState) -> dict[str, Any]:
         started = _now()
         rounds = int(state.get("change_rounds") or 0)
-        if rounds >= max_change_rounds:
+        forced = bool(state.get("forced"))
+        if not forced and rounds >= max_change_rounds:
             trace = _write_trace(
                 state,
                 node="regenerate",
@@ -301,7 +325,8 @@ def compile_approval_graph(
             previous_draft=state.get("draft") or "",
             chat=chat,
         )
-        rounds += 1
+        if not forced:
+            rounds += 1
         trace = _write_trace(
             state,
             node="regenerate",
@@ -310,13 +335,15 @@ def compile_approval_graph(
             started_at=started,
             finished_at=_now(),
             input_summary={
-                "change_rounds": rounds - 1,
+                "change_rounds": rounds - (0 if forced else 1),
                 "comment": state.get("comment"),
+                "forced": forced,
                 **draft_marker(state.get("draft") or ""),
             },
             output_summary={
                 "regenerated": True,
                 "change_rounds": rounds,
+                "forced": forced,
                 **draft_marker(markdown),
                 "needs_human_review": bool(evaluation.get("needs_human_review")),
             },
@@ -324,7 +351,7 @@ def compile_approval_graph(
                 state["ticket_id"],
                 state["department_id"],
                 "regenerate",
-                rounds,
+                "forced" if forced else rounds,
                 _draft_hash(markdown),
             ),
         )
@@ -334,6 +361,9 @@ def compile_approval_graph(
             "change_rounds": rounds,
             "change_limit_reached": rounds >= max_change_rounds,
             "phase": "awaiting",
+            "forced": False,
+            "trigger_id": None,
+            "arbiter": None,
             "traces": [trace],
         }
 
@@ -421,13 +451,17 @@ def start_approval(
     ticket = _as_uuid(ticket_id)
     limit = _limit(max_change_rounds)
     with _ticket_start_lock(database_url, ticket):
-        return _start_locked(
+        pauses = _start_locked(
             ticket,
             database_url=database_url,
             chat=chat,
             limit=limit,
             on_department_enter=on_department_enter,
         )
+        from data.pipelines.rfp_approval.coordinator import run_coordinator
+
+        run_coordinator(ticket, database_url=database_url, chat=chat)
+    return pauses
 
 
 def _start_locked(
@@ -498,10 +532,67 @@ def resume_approval(
                     "decision": decision,
                     "actor": actor,
                     "comment": comment,
+                    "forced": False,
                 }
             ),
             config,
         )
+        pause = _pause_from(ticket, department, graph.get_state(config))
+    from data.pipelines.rfp_approval.coordinator import run_coordinator
+
+    run_coordinator(ticket, database_url=database_url, chat=chat)
+    return pause
+
+
+def force_department_changes(
+    ticket_id: UUID | str,
+    department_id: str,
+    *,
+    comment: str,
+    trigger_id: str,
+    arbiter: str,
+    database_url: str,
+    chat: ChatFn | None = None,
+    max_change_rounds: int | None = None,
+) -> DepartmentPause:
+    """Force ``request_changes`` on one department thread.
+
+    An interrupted thread is resumed. An approved thread is re-entered from
+    ``present`` without consuming ``change_rounds``. A rejected thread is
+    left as the human recorded it.
+    """
+    ticket = _as_uuid(ticket_id)
+    department = assert_department_id(department_id)
+    if not (isinstance(comment, str) and comment.strip()):
+        raise ApprovalGateError("forced request_changes requires feedback")
+    if _approval_status(ticket, department) == "rejected":
+        with open_checkpointer(database_url) as saver:
+            graph = compile_approval_graph(
+                saver, chat=chat, max_change_rounds=_limit(max_change_rounds)
+            )
+            return _pause_from(
+                ticket, department, graph.get_state(_thread_config(ticket, department))
+            )
+    limit = _limit(max_change_rounds)
+    config = _thread_config(ticket, department)
+    payload = {
+        "decision": "request_changes",
+        "actor": ARBITRATION_ACTOR,
+        "comment": comment,
+        "forced": True,
+        "trigger_id": trigger_id,
+        "arbiter": arbiter,
+    }
+    with open_checkpointer(database_url) as saver:
+        graph = compile_approval_graph(saver, chat=chat, max_change_rounds=limit)
+        snapshot = graph.get_state(config)
+        if snapshot.created_at is None:
+            raise ApprovalGateError(f"{department} has no approval thread")
+        if _interrupt_payload(snapshot) is not None:
+            _invoke(graph, Command(resume=payload), config)
+        else:
+            graph.update_state(config, payload, as_node="present")
+            _invoke(graph, None, config)
         return _pause_from(ticket, department, graph.get_state(config))
 
 

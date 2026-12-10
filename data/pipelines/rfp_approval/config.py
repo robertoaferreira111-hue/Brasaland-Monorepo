@@ -85,6 +85,23 @@ TRIGGER_IDS: Final[frozenset[str]] = frozenset(ARBITRATION_TRIGGERS)
 # department pauses again and the owner must approve or reject.
 DEFAULT_MAX_CHANGE_ROUNDS: Final[int] = 2
 
+# Forced arbitration rounds for one trigger on one ticket.
+# These are not the department owner's change-round cap.
+DEFAULT_MAX_ARBITRATION_ROUNDS: Final[int] = 2
+
+# Actor stored on a forced decision. Never a department owner or the CEO.
+ARBITRATION_ACTOR: Final[str] = "arbitration-node"
+
+SETUP_LEAD_TIME_FLOOR: Final[Decimal] = Decimal("10")
+
+COST_FEEDBACK: Final[str] = (
+    "Raise the price or reduce the scope so the ingredient or cost estimate "
+    "is below the implied price. Do not invent a figure."
+)
+SETUP_FEEDBACK: Final[str] = (
+    "State a setup or delivery lead time of at least 10 business days."
+)
+
 
 def max_change_rounds() -> int:
     """Configured regeneration cap for one department approval thread."""
@@ -94,4 +111,15 @@ def max_change_rounds() -> int:
     value = int(raw)
     if value < 0:
         raise ValueError("RFP_APPROVAL_MAX_CHANGE_ROUNDS must be >= 0")
+    return value
+
+
+def max_arbitration_rounds() -> int:
+    """Cap on forced rounds for one trigger on one ticket."""
+    raw = os.environ.get("RFP_APPROVAL_MAX_ARBITRATION_ROUNDS", "").strip()
+    if not raw:
+        return DEFAULT_MAX_ARBITRATION_ROUNDS
+    value = int(raw)
+    if value < 0:
+        raise ValueError("RFP_APPROVAL_MAX_ARBITRATION_ROUNDS must be >= 0")
     return value

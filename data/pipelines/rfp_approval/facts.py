@@ -4,7 +4,9 @@ Extraction is deterministic. A number is kept only when that number appears
 in the supporting span. Nothing is inferred, estimated, or converted. A
 configured ``RFP_FX_COP_PER_USD`` rate is never used to fill a missing currency.
 A clause the draft labels as a reference conversion, or as not an RFP figure,
-is not stored as a price or a cost.
+is not stored as a price or a cost. The client's annual budget range is
+already read by the annual-value estimator and is not a per-cover or
+per-event price.
 
 Each fact is one of three outcomes:
 
@@ -60,6 +62,7 @@ _COST = re.compile(
     r"ingredient|cost estimate|food cost|costo de",
     re.IGNORECASE,
 )
+_ANNUAL_BUDGET = re.compile(r"\bbudget range\b", re.IGNORECASE)
 _VALID_WORD = re.compile(r"\bvalid(?:ity)?\b", re.IGNORECASE)
 _DAY_COUNT = re.compile(r"(\d+)\s+days?\b", re.IGNORECASE)
 _CONVERSION_CLAUSE = re.compile(
@@ -223,6 +226,13 @@ def _money_facts(
                         }
                     )
         if not hits:
+            continue
+        if (
+            _ANNUAL_BUDGET.search(clause)
+            and not _COST.search(clause)
+            and not _PER_COVER.search(clause)
+            and not _PER_EVENT.search(clause)
+        ):
             continue
         if _COST.search(clause):
             fields = ["ingredient_cost"]

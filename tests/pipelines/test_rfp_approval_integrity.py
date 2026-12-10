@@ -411,7 +411,9 @@ def test_trace_covers_a_change_request_and_an_approval(engine) -> None:
         chat=_chat(),
         max_change_rounds=2,
     )
-    rows = ticket_trace(ticket_id)
+    traced = ticket_trace(ticket_id)
+    assert any(row["department_id"] == "coordinator" for row in traced)
+    rows = [row for row in traced if row["department_id"] == "marketing"]
     assert [(row["node"], row["status"]) for row in rows] == [
         ("present", "interrupted"),
         ("present", "completed"),
@@ -484,6 +486,7 @@ def test_fact_coverage_on_fixtures(monkeypatch: pytest.MonkeyPatch) -> None:
         "live_usd_range_without_second_symbol": (
             "The handoff lists a budget range of **USD 60,000–75,000**."
         ),
+        "per_cover_range": "The price is $45–$50 USD per cover.",
     }
     coverage = {
         name: extract_section_facts(text, handoff="", fx_rate=None) for name, text in cases.items()
@@ -522,15 +525,13 @@ def test_fact_coverage_on_fixtures(monkeypatch: pytest.MonkeyPatch) -> None:
     assert absent_setup["absent_reason"] == "not_stated"
     budget = coverage["live_budget_range"]
     for field in ("price_per_cover", "price_per_event"):
-        row = next(
-            item
-            for item in budget
-            if item["field"] == field and item["status"] == "ambiguous" and item["currency"] == "USD"
-        )
-        assert row["absent_reason"] == "conflicting_values"
+        row = next(item for item in budget if item["field"] == field and item["currency"] == "USD")
+        assert row["status"] == "absent"
+        assert row["absent_reason"] == "not_stated"
         assert row["amount"] is None
-        assert "$60,000" in row["span_text"] and "$75,000" in row["span_text"]
-        assert cases["live_budget_range"][row["span_start"] : row["span_end"]] == row["span_text"]
+        assert row["span_text"] is None
+    assert all("60,000" not in (row["span_text"] or "") for row in budget)
+    assert all("75,000" not in (row["span_text"] or "") for row in budget)
     assert all(
         row["amount"] not in {Decimal("4000"), Decimal("240000000"), Decimal("300000000")}
         for row in budget
@@ -554,11 +555,20 @@ def test_fact_coverage_on_fixtures(monkeypatch: pytest.MonkeyPatch) -> None:
     usd_range = next(
         row
         for row in coverage["live_usd_range_without_second_symbol"]
-        if row["field"] == "price_per_event" and row["status"] == "ambiguous"
+        if row["field"] == "price_per_event" and row["currency"] == "USD"
     )
-    assert usd_range["absent_reason"] == "conflicting_values"
+    assert usd_range["status"] == "absent"
+    assert usd_range["absent_reason"] == "not_stated"
     assert usd_range["amount"] is None
-    assert "60,000" in usd_range["span_text"] and "75,000" in usd_range["span_text"]
+    assert usd_range["span_text"] is None
+    priced = next(
+        row
+        for row in coverage["per_cover_range"]
+        if row["field"] == "price_per_cover" and row["status"] == "ambiguous"
+    )
+    assert priced["absent_reason"] == "conflicting_values"
+    assert priced["amount"] is None
+    assert "45" in priced["span_text"] and "50" in priced["span_text"]
     for rows in coverage.values():
         assert {row["extractor"] for row in rows} == {"deterministic"}
 

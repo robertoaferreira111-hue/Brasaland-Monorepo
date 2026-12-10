@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
 from data.pipelines.rfp_approval.models import ApprovalTrace
@@ -124,13 +125,20 @@ def append_trace(
             idempotency_key=idempotency_key,
         )
         db.add(row)
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            existing = db.exec(
+                select(ApprovalTrace).where(ApprovalTrace.idempotency_key == idempotency_key)
+            ).one()
+            return _public(existing)
         db.refresh(row)
         return _public(row)
 
 
 def ticket_trace(ticket_id: UUID) -> list[dict[str, Any]]:
-    """Return every department's trace for this ticket, oldest first."""
+    """Return department and coordinator traces for this ticket, oldest first."""
     with session() as db:
         rows = db.exec(
             select(ApprovalTrace).where(ApprovalTrace.ticket_id == ticket_id)
