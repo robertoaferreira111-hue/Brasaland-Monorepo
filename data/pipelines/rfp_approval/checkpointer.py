@@ -2,35 +2,101 @@
 
 Uses LangGraph ``PostgresSaver`` (psycopg 3, the driver already used by the
 API). Tables are ``checkpoints``, ``checkpoint_blobs``, ``checkpoint_writes``,
-and ``checkpoint_migrations``. They live in ``rfp_checkpoint``, not
-``rfp_intake`` and not ``public``. The session ``search_path`` is set on the
-checkpointer connection only.
+and ``checkpoint_migrations``. Every statement the saver runs is rewritten so
+those names are schema-qualified. A connection whose ``search_path`` is
+``public`` still reads and writes ``rfp_checkpoint`` only.
 
-``setup()`` is idempotent. A new ``PostgresSaver`` opened against the same
-database reads checkpoints written by a previous process. Thread ids from
-``threads.py`` keep concurrent tickets and departments apart.
+``setup()`` is idempotent. A new saver opened against the same database reads
+checkpoints written by a previous process. Thread ids from ``threads.py`` keep
+concurrent tickets and departments apart.
 
 This module does not compile a graph and does not call ``interrupt``.
 """
 
 from __future__ import annotations
 
+import re
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from typing import Any
 
 import psycopg
 from langgraph.checkpoint.postgres import PostgresSaver
 from psycopg import sql
+from psycopg.rows import dict_row
 
 CHECKPOINT_SCHEMA = "rfp_checkpoint"
 
+_CHECKPOINT_TABLES = (
+    "checkpoint_migrations",
+    "checkpoint_blobs",
+    "checkpoint_writes",
+    "checkpoints",
+)
+_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_setup_lock = threading.Lock()
 
-def _with_search_path(database_url: str, schema: str) -> str:
-    parts = urlsplit(database_url)
-    query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key != "options"]
-    query.append(("options", f"-csearch_path={schema}"))
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+
+def qualify_checkpoint_sql(statement: str, schema: str = CHECKPOINT_SCHEMA) -> str:
+    """Prefix checkpoint table names so they cannot resolve through ``public``."""
+    if not isinstance(statement, str):
+        return statement
+    if not _IDENT.match(schema):
+        raise ValueError(f"invalid checkpoint schema {schema!r}")
+    qualified = statement
+    for table in _CHECKPOINT_TABLES:
+        qualified = re.sub(
+            rf"(?<![\w.\"]){table}\b",
+            f"{schema}.{table}",
+            qualified,
+        )
+    return qualified
+
+
+class _QualifyingCursor:
+    """Delegate to a psycopg cursor after schema-qualifying checkpoint SQL."""
+
+    def __init__(self, cursor: Any, schema: str) -> None:
+        self._cursor = cursor
+        self._schema = schema
+
+    def execute(self, query: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(query, str):
+            query = qualify_checkpoint_sql(query, self._schema)
+        return self._cursor.execute(query, *args, **kwargs)
+
+    def executemany(self, query: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(query, str):
+            query = qualify_checkpoint_sql(query, self._schema)
+        return self._cursor.executemany(query, *args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._cursor, name)
+
+
+class SchemaPinnedSaver(PostgresSaver):
+    """``PostgresSaver`` whose SQL always names ``rfp_checkpoint``."""
+
+    schema: str
+
+    def __init__(
+        self,
+        conn: Any,
+        pipe: Any | None = None,
+        serde: Any | None = None,
+        *,
+        schema: str = CHECKPOINT_SCHEMA,
+    ) -> None:
+        super().__init__(conn, pipe=pipe, serde=serde)
+        if not _IDENT.match(schema):
+            raise ValueError(f"invalid checkpoint schema {schema!r}")
+        self.schema = schema
+
+    @contextmanager
+    def _cursor(self, *, pipeline: bool = False) -> Iterator[_QualifyingCursor]:
+        with super()._cursor(pipeline=pipeline) as cur:
+            yield _QualifyingCursor(cur, self.schema)
 
 
 def ensure_checkpoint_schema(database_url: str) -> None:
@@ -44,10 +110,20 @@ def ensure_checkpoint_schema(database_url: str) -> None:
 
 
 @contextmanager
-def open_checkpointer(database_url: str) -> Iterator[PostgresSaver]:
-    """Open a Postgres saver, run ``setup()``, and close the connection."""
+def open_checkpointer(database_url: str) -> Iterator[SchemaPinnedSaver]:
+    """Open a schema-pinned saver, run ``setup()``, and close the connection.
+
+    The connection string is not given a ``search_path``. Table names in the
+    saver's SQL are qualified with ``rfp_checkpoint`` instead.
+    """
     ensure_checkpoint_schema(database_url)
-    uri = _with_search_path(database_url, CHECKPOINT_SCHEMA)
-    with PostgresSaver.from_conn_string(uri) as saver:
-        saver.setup()
+    with psycopg.Connection.connect(
+        database_url,
+        autocommit=True,
+        prepare_threshold=0,
+        row_factory=dict_row,
+    ) as conn:
+        saver = SchemaPinnedSaver(conn)
+        with _setup_lock:
+            saver.setup()
         yield saver

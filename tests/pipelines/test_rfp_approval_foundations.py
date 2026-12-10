@@ -271,6 +271,13 @@ def test_checkpoint_survives_restart_and_isolates_threads() -> None:
     coordinator = coordinator_thread_id(first)
     other = coordinator_thread_id(second)
     with create_engine(url).begin() as conn:
+        for table in (
+            "checkpoint_writes",
+            "checkpoint_blobs",
+            "checkpoint_migrations",
+            "checkpoints",
+        ):
+            conn.exec_driver_sql(f"drop table if exists public.{table}")
         conn.exec_driver_sql(f"drop schema if exists {CHECKPOINT_SCHEMA} cascade")
 
     def _put(thread_id: str, marker: str) -> None:

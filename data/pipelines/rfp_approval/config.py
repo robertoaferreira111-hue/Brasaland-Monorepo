@@ -9,6 +9,7 @@ records who arbitrates. It does not detect conflicts or resolve them.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Final
@@ -78,3 +79,19 @@ ARBITRATION_TRIGGERS: Final[dict[str, ArbitrationTrigger]] = {
 }
 
 TRIGGER_IDS: Final[frozenset[str]] = frozenset(ARBITRATION_TRIGGERS)
+
+# How many request_changes regenerations one department may run.
+# This is not Part 2's RFP_RESPONSE_MAX_ITERATIONS. At the limit the
+# department pauses again and the owner must approve or reject.
+DEFAULT_MAX_CHANGE_ROUNDS: Final[int] = 2
+
+
+def max_change_rounds() -> int:
+    """Configured regeneration cap for one department approval thread."""
+    raw = os.environ.get("RFP_APPROVAL_MAX_CHANGE_ROUNDS", "").strip()
+    if not raw:
+        return DEFAULT_MAX_CHANGE_ROUNDS
+    value = int(raw)
+    if value < 0:
+        raise ValueError("RFP_APPROVAL_MAX_CHANGE_ROUNDS must be >= 0")
+    return value
