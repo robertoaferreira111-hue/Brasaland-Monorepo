@@ -27,6 +27,7 @@ from psycopg import sql
 from psycopg.rows import dict_row
 
 CHECKPOINT_SCHEMA = "rfp_checkpoint"
+CHECKPOINT_POSTGRES_VERSION = "3.2.1"
 
 _CHECKPOINT_TABLES = (
     "checkpoint_migrations",
@@ -35,7 +36,28 @@ _CHECKPOINT_TABLES = (
     "checkpoints",
 )
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_BARE_TABLE = re.compile(
+    r"(?<![\w.\"])(checkpoint_migrations|checkpoint_blobs|checkpoint_writes|checkpoints)\b"
+)
 _setup_lock = threading.Lock()
+
+
+class CheckpointSchemaError(RuntimeError):
+    """Checkpoint SQL still names a table without ``rfp_checkpoint``."""
+
+
+def assert_checkpoint_sql_is_qualified(
+    statement: str, schema: str = CHECKPOINT_SCHEMA
+) -> None:
+    """Raise before execute if a checkpoint table name is still unqualified."""
+    if not isinstance(statement, str):
+        return
+    match = _BARE_TABLE.search(statement)
+    if match:
+        raise CheckpointSchemaError(
+            f"refusing unqualified checkpoint table {match.group(1)!r}; "
+            f"expected {schema}.{match.group(1)}"
+        )
 
 
 def qualify_checkpoint_sql(statement: str, schema: str = CHECKPOINT_SCHEMA) -> str:
@@ -64,11 +86,13 @@ class _QualifyingCursor:
     def execute(self, query: Any, *args: Any, **kwargs: Any) -> Any:
         if isinstance(query, str):
             query = qualify_checkpoint_sql(query, self._schema)
+            assert_checkpoint_sql_is_qualified(query, self._schema)
         return self._cursor.execute(query, *args, **kwargs)
 
     def executemany(self, query: Any, *args: Any, **kwargs: Any) -> Any:
         if isinstance(query, str):
             query = qualify_checkpoint_sql(query, self._schema)
+            assert_checkpoint_sql_is_qualified(query, self._schema)
         return self._cursor.executemany(query, *args, **kwargs)
 
     def __getattr__(self, name: str) -> Any:

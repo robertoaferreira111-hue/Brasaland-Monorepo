@@ -10,8 +10,10 @@ from sqlalchemy.engine import Engine
 
 from data.pipelines.rfp_approval.models import (
     ApprovalDecision,
+    ApprovalTrace,
     FinalDocument,
     ManualAnnualValueRow,
+    SectionFact,
 )
 
 from .models import DepartmentSection, RfpMetadata, Ticket
@@ -21,8 +23,10 @@ _MODELS = (
     RfpMetadata,
     DepartmentSection,
     ApprovalDecision,
+    ApprovalTrace,
     FinalDocument,
     ManualAnnualValueRow,
+    SectionFact,
 )
 
 # SQLAlchemy/SQLModel type names → information_schema.data_type values.
@@ -30,6 +34,7 @@ _TYPE_MAP = {
     "UUID": {"uuid"},
     "TEXT": {"text"},
     "BOOLEAN": {"boolean"},
+    "INTEGER": {"integer"},
     "FLOAT": {"double precision", "real"},
     "DOUBLE_PRECISION": {"double precision"},
     "JSONB": {"jsonb"},

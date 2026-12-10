@@ -5,10 +5,12 @@ Does not change ticket status, run arbitration, or synthesize a final document.
 
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import UUID
 
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
 from data.pipelines.rfp_approval.config import CEO_NAME
@@ -41,6 +43,28 @@ def _note(comment: str | None) -> str | None:
     return None
 
 
+def department_decision_key(
+    ticket_id: UUID,
+    department_id: str,
+    decision: str,
+    *,
+    comment: str | None,
+    draft: str,
+    change_rounds: int,
+) -> str:
+    """Stable key for one decision against one draft version.
+
+    A replay of the same node produces the same key. A later decision on a
+    new draft, a new change round, or a different comment does not.
+    """
+    draft_hash = hashlib.sha256((draft or "").encode()).hexdigest()
+    comment_hash = hashlib.sha256((comment or "").strip().encode()).hexdigest()[:16]
+    return (
+        f"{ticket_id}:{department_id}:{change_rounds}:"
+        f"{draft_hash}:{decision}:{comment_hash}"
+    )
+
+
 def record_department_decision(
     ticket_id: UUID,
     department_id: str,
@@ -49,12 +73,16 @@ def record_department_decision(
     comment: str | None = None,
     *,
     at: datetime | None = None,
+    idempotency_key: str | None = None,
 ) -> ApprovalDecision:
     """Append a decision and store it on the department section.
 
     ``actor`` must be that department's BRIEFING owner. ``approver`` and
     ``approved_at`` are set from the actor and the decision timestamp for
     approval, rejection, and change request alike.
+
+    When ``idempotency_key`` is set, a second call with that key returns the
+    existing row and does not write another one.
     """
     department = assert_department_id(department_id)
     owner = DEPARTMENTS[department].owner
@@ -78,12 +106,21 @@ def record_department_decision(
             raise DomainConstraintError(
                 f"no {department} section for ticket {ticket_id}"
             )
+        if idempotency_key:
+            existing = db.exec(
+                select(ApprovalDecision).where(
+                    ApprovalDecision.idempotency_key == idempotency_key
+                )
+            ).one_or_none()
+            if existing is not None:
+                return existing
         row = ApprovalDecision.create(
             ticket_id=ticket_id,
             department_id=department,
             decision=decision,
             actor=actor,
             comment=_note(comment),
+            idempotency_key=idempotency_key,
             created_at=when,
         )
         db.add(row)
@@ -91,7 +128,18 @@ def record_department_decision(
         section.approver = actor
         section.approved_at = when
         db.add(section)
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            if not idempotency_key:
+                raise
+            existing = db.exec(
+                select(ApprovalDecision).where(
+                    ApprovalDecision.idempotency_key == idempotency_key
+                )
+            ).one()
+            return existing
         db.refresh(row)
         return row
 

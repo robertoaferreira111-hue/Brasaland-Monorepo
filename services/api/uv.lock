@@ -265,7 +265,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
     { name = "langchain-mcp-adapters", specifier = ">=0.3.2" },
     { name = "langgraph", specifier = ">=1.2.22" },
-    { name = "langgraph-checkpoint-postgres", specifier = ">=3.2.1,<4" },
+    { name = "langgraph-checkpoint-postgres", specifier = "==3.2.1" },
     { name = "markitdown", extras = ["pdf"], specifier = ">=0.1.10" },
     { name = "onnxruntime", specifier = ">=1.17,<1.24" },
     { name = "pandas", specifier = ">=2.2" },

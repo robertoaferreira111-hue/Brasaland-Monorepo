@@ -14,6 +14,7 @@ from uuid import UUID
 
 from sqlmodel import select
 
+from data.pipelines.rfp_approval.facts import refresh_section_facts
 from data.pipelines.rfp_intake.db import session
 from data.pipelines.rfp_intake.models import DepartmentSection, RfpMetadata, Ticket
 from data.pipelines.rfp_response.config import reference_fx_cop_per_usd
@@ -96,4 +97,5 @@ def regenerate_department(
         row.evaluation_results = column
         db.add(row)
         db.commit()
+    refresh_section_facts(ticket_id, department_id)
     return draft.markdown, column

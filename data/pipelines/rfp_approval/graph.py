@@ -25,12 +25,16 @@ The ticket stays ``waiting_for_approval``. Other departments are not updated.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any
+from datetime import datetime, timezone
+from typing import Annotated, Any
 from uuid import UUID
 
+import psycopg
 from langgraph.errors import GraphInterrupt
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
@@ -39,9 +43,19 @@ from typing_extensions import TypedDict
 
 from data.pipelines.rfp_approval.checkpointer import SchemaPinnedSaver, open_checkpointer
 from data.pipelines.rfp_approval.config import max_change_rounds as configured_change_rounds
-from data.pipelines.rfp_approval.decisions import record_department_decision
+from data.pipelines.rfp_approval.decisions import (
+    department_decision_key,
+    record_department_decision,
+)
+from data.pipelines.rfp_approval.facts import refresh_section_facts
 from data.pipelines.rfp_approval.regenerate import regenerate_department
 from data.pipelines.rfp_approval.threads import department_thread_id
+from data.pipelines.rfp_approval.trace import (
+    AGENT_ID,
+    append_trace,
+    draft_marker,
+    trace_key,
+)
 from data.pipelines.rfp_intake.constants import DEPARTMENTS, assert_department_id
 from data.pipelines.rfp_intake.db import session
 from data.pipelines.rfp_intake.models import DepartmentSection, RfpMetadata, Ticket
@@ -59,6 +73,21 @@ class ApprovalGateError(ValueError):
     """The decision was rejected before the checkpoint or the database changed."""
 
 
+def _append_traces(
+    current: list[dict[str, Any]] | None,
+    update: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    merged = list(current or [])
+    seen = {item.get("idempotency_key") for item in merged}
+    for item in update or []:
+        key = item.get("idempotency_key")
+        if key in seen:
+            continue
+        merged.append(item)
+        seen.add(key)
+    return merged
+
+
 class ApprovalState(TypedDict, total=False):
     ticket_id: str
     department_id: str
@@ -72,6 +101,16 @@ class ApprovalState(TypedDict, total=False):
     decision: str
     actor: str
     comment: str | None
+    decision_key: str
+    traces: Annotated[list[dict[str, Any]], _append_traces]
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _draft_hash(draft: str | None) -> str:
+    return hashlib.sha256((draft or "").encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -101,41 +140,124 @@ def compile_approval_graph(
     """Compile the department graph on an already opened saver."""
 
     def present(state: ApprovalState) -> dict[str, Any]:
+        started = _now()
         evaluation = dict(state.get("evaluation") or {})
+        draft = state.get("draft") or ""
+        rounds = int(state.get("change_rounds") or 0)
         payload = {
             "ticket_id": state["ticket_id"],
             "department_id": state["department_id"],
             "owner": state["owner"],
-            "draft": state.get("draft") or "",
+            "draft": draft,
             "evaluation": evaluation,
             "needs_human_review": bool(evaluation.get("needs_human_review")),
-            "change_rounds": int(state.get("change_rounds") or 0),
+            "change_rounds": rounds,
             "change_limit_reached": bool(state.get("change_limit_reached")),
         }
+        pause = _write_trace(
+            state,
+            node="present",
+            actor=state["owner"],
+            status="interrupted",
+            started_at=started,
+            finished_at=_now(),
+            input_summary={
+                "agent": AGENT_ID,
+                **draft_marker(draft),
+                "change_rounds": rounds,
+                "needs_human_review": bool(evaluation.get("needs_human_review")),
+                "change_limit_reached": bool(state.get("change_limit_reached")),
+            },
+            output_summary={"awaiting": state["owner"]},
+            idempotency_key=trace_key(
+                state["ticket_id"],
+                state["department_id"],
+                "present",
+                "pause",
+                rounds,
+                _draft_hash(draft),
+            ),
+        )
         resumed = interrupt(payload)
         if not isinstance(resumed, dict):
             raise ApprovalGateError("resume value must be a decision object")
+        decision = resumed.get("decision")
+        actor = resumed.get("actor")
+        comment = resumed.get("comment")
+        resume_row = _write_trace(
+            state,
+            node="present",
+            actor=str(actor or state["owner"]),
+            status="completed",
+            started_at=started,
+            finished_at=_now(),
+            input_summary={"agent": AGENT_ID, **draft_marker(draft), "change_rounds": rounds},
+            output_summary={"decision": decision, "actor": actor, "comment": comment},
+            idempotency_key=trace_key(
+                state["ticket_id"],
+                state["department_id"],
+                "present",
+                "resume",
+                rounds,
+                _draft_hash(draft),
+                decision,
+            ),
+        )
         return {
-            "decision": resumed.get("decision"),
-            "actor": resumed.get("actor"),
-            "comment": resumed.get("comment"),
+            "decision": decision,
+            "actor": actor,
+            "comment": comment,
+            "traces": [pause, resume_row],
         }
 
     def apply_decision(state: ApprovalState) -> dict[str, Any]:
+        started = _now()
         decision = state["decision"]
         stored = _STORED[decision]
+        key = department_decision_key(
+            UUID(state["ticket_id"]),
+            state["department_id"],
+            stored,
+            comment=state.get("comment"),
+            draft=state.get("draft") or "",
+            change_rounds=int(state.get("change_rounds") or 0),
+        )
         record_department_decision(
             UUID(state["ticket_id"]),
             state["department_id"],
             stored,
             state["actor"],
             comment=state.get("comment"),
+            idempotency_key=key,
+        )
+        trace = _write_trace(
+            state,
+            node="apply_decision",
+            actor=state["actor"],
+            status="completed",
+            started_at=started,
+            finished_at=_now(),
+            input_summary={
+                "decision": decision,
+                "actor": state["actor"],
+                "comment": state.get("comment"),
+                **draft_marker(state.get("draft") or ""),
+            },
+            output_summary={"stored_decision": stored, "idempotency_key": key},
+            idempotency_key=trace_key(
+                state["ticket_id"], state["department_id"], "apply", key
+            ),
         )
         if decision == "approve":
-            return {"phase": "approved", "blocking": False}
+            return {"phase": "approved", "blocking": False, "decision_key": key, "traces": [trace]}
         if decision == "reject":
-            return {"phase": "rejected", "blocking": True}
-        return {"phase": "changes_requested", "blocking": False}
+            return {"phase": "rejected", "blocking": True, "decision_key": key, "traces": [trace]}
+        return {
+            "phase": "changes_requested",
+            "blocking": False,
+            "decision_key": key,
+            "traces": [trace],
+        }
 
     def route_after_decision(state: ApprovalState) -> str:
         if state.get("phase") in {"approved", "rejected"}:
@@ -143,9 +265,35 @@ def compile_approval_graph(
         return "regenerate"
 
     def regenerate(state: ApprovalState) -> dict[str, Any]:
+        started = _now()
         rounds = int(state.get("change_rounds") or 0)
         if rounds >= max_change_rounds:
-            return {"change_limit_reached": True, "phase": "awaiting"}
+            trace = _write_trace(
+                state,
+                node="regenerate",
+                actor=AGENT_ID,
+                status="completed",
+                started_at=started,
+                finished_at=_now(),
+                input_summary={
+                    "change_rounds": rounds,
+                    **draft_marker(state.get("draft") or ""),
+                },
+                output_summary={"change_limit_reached": True, "regenerated": False},
+                idempotency_key=trace_key(
+                    state["ticket_id"],
+                    state["department_id"],
+                    "regenerate",
+                    "limit",
+                    rounds,
+                    _draft_hash(state.get("draft") or ""),
+                ),
+            )
+            return {
+                "change_limit_reached": True,
+                "phase": "awaiting",
+                "traces": [trace],
+            }
         markdown, evaluation = regenerate_department(
             UUID(state["ticket_id"]),
             state["department_id"],
@@ -154,12 +302,39 @@ def compile_approval_graph(
             chat=chat,
         )
         rounds += 1
+        trace = _write_trace(
+            state,
+            node="regenerate",
+            actor=AGENT_ID,
+            status="completed",
+            started_at=started,
+            finished_at=_now(),
+            input_summary={
+                "change_rounds": rounds - 1,
+                "comment": state.get("comment"),
+                **draft_marker(state.get("draft") or ""),
+            },
+            output_summary={
+                "regenerated": True,
+                "change_rounds": rounds,
+                **draft_marker(markdown),
+                "needs_human_review": bool(evaluation.get("needs_human_review")),
+            },
+            idempotency_key=trace_key(
+                state["ticket_id"],
+                state["department_id"],
+                "regenerate",
+                rounds,
+                _draft_hash(markdown),
+            ),
+        )
         return {
             "draft": markdown,
             "evaluation": evaluation,
             "change_rounds": rounds,
             "change_limit_reached": rounds >= max_change_rounds,
             "phase": "awaiting",
+            "traces": [trace],
         }
 
     builder = StateGraph(ApprovalState)
@@ -177,6 +352,56 @@ def compile_approval_graph(
     return builder.compile(checkpointer=checkpointer)
 
 
+def _write_trace(
+    state: ApprovalState,
+    *,
+    node: str,
+    actor: str,
+    status: str,
+    started_at: datetime,
+    finished_at: datetime,
+    input_summary: dict[str, Any],
+    output_summary: dict[str, Any],
+    idempotency_key: str,
+) -> dict[str, Any]:
+    return append_trace(
+        ticket_id=UUID(state["ticket_id"]),
+        department_id=state["department_id"],
+        thread_id=department_thread_id(state["ticket_id"], state["department_id"]),
+        node=node,
+        actor=actor,
+        status=status,
+        started_at=started_at,
+        finished_at=finished_at,
+        input_summary=input_summary,
+        output_summary=output_summary,
+        idempotency_key=idempotency_key,
+    )
+
+
+def _advisory_keys(ticket_id: UUID) -> tuple[int, int]:
+    def _signed(value: int) -> int:
+        value &= 0xFFFFFFFF
+        if value >= 0x80000000:
+            value -= 0x100000000
+        return value
+
+    raw = ticket_id.int
+    return _signed(raw >> 64), _signed(raw & 0xFFFFFFFF)
+
+
+@contextmanager
+def _ticket_start_lock(database_url: str, ticket_id: UUID):
+    """Serialize ``start_approval`` for one ticket. Other tickets use other keys."""
+    key1, key2 = _advisory_keys(ticket_id)
+    with psycopg.connect(database_url, autocommit=True) as conn:
+        conn.execute("select pg_advisory_lock(%s, %s)", (key1, key2))
+        try:
+            yield
+        finally:
+            conn.execute("select pg_advisory_unlock(%s, %s)", (key1, key2))
+
+
 def start_approval(
     ticket_id: UUID | str,
     *,
@@ -188,11 +413,31 @@ def start_approval(
     """Move the ticket to ``waiting_for_approval`` and pause each active department.
 
     A second call returns the existing pauses. It does not write another
-    decision or another checkpoint. Departments run concurrently, each on
-    its own checkpointer connection.
+    decision or another checkpoint. Overlapping calls for the same ticket
+    take one Postgres advisory lock for the whole start. Calls for different
+    tickets do not share that lock. Departments inside one start run
+    concurrently, each on its own checkpointer connection.
     """
     ticket = _as_uuid(ticket_id)
     limit = _limit(max_change_rounds)
+    with _ticket_start_lock(database_url, ticket):
+        return _start_locked(
+            ticket,
+            database_url=database_url,
+            chat=chat,
+            limit=limit,
+            on_department_enter=on_department_enter,
+        )
+
+
+def _start_locked(
+    ticket: UUID,
+    *,
+    database_url: str,
+    chat: ChatFn | None,
+    limit: int,
+    on_department_enter: Callable[[str], None] | None,
+) -> list[DepartmentPause]:
     departments = _enter_waiting(ticket)
     pauses: dict[str, DepartmentPause] = {}
 
@@ -290,6 +535,7 @@ def _initial_state(ticket_id: UUID, department_id: str, limit: int) -> ApprovalS
             )
         ).one()
         evaluation = dict(section.evaluation_results or {})
+        refresh_section_facts(ticket_id, department_id)
         return {
             "ticket_id": str(ticket_id),
             "department_id": department_id,
@@ -447,7 +693,7 @@ def _thread_config(ticket_id: UUID, department_id: str) -> dict[str, Any]:
 
 def _invoke(graph: Any, value: Any, config: dict[str, Any]) -> Any:
     try:
-        return graph.invoke(value, config)
+        return graph.invoke(value, config, durability="sync")
     except GraphInterrupt:
         return None
 
