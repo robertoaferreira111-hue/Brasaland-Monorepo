@@ -35,7 +35,11 @@ from data.pipelines.rfp_approval.arbitration import (
 )
 from data.pipelines.rfp_approval.checkpointer import SchemaPinnedSaver, open_checkpointer
 from data.pipelines.rfp_approval.config import ARBITRATION_ACTOR, CEO_NAME, max_arbitration_rounds
-from data.pipelines.rfp_approval.decisions import record_ceo_decision
+from data.pipelines.rfp_approval.decisions import (
+    ensure_ticket_mutable,
+    record_ceo_decision,
+    ticket_status,
+)
 from data.pipelines.rfp_approval.graph import ApprovalGateError
 from data.pipelines.rfp_approval.threads import COORDINATOR_SUFFIX, coordinator_thread_id
 from data.pipelines.rfp_approval.trace import AGENT_ID, append_trace
@@ -357,6 +361,30 @@ def _result(ticket_id: UUID, snapshot: Any) -> CoordinatorResult:
     )
 
 
+def _done_result(ticket: UUID) -> CoordinatorResult:
+    ready, reasons = readiness_reasons(ticket)
+    return CoordinatorResult(
+        ticket_id=str(ticket),
+        thread_id=coordinator_thread_id(ticket),
+        ready=ready,
+        reasons=reasons,
+        triggers=latest_records(ticket),
+        interrupted=False,
+        applied_force=False,
+        ceo_payload=None,
+        checkpoint_id=None,
+    )
+
+
+def _finish(ticket: UUID, result: CoordinatorResult, database_url: str) -> CoordinatorResult:
+    """Store the final document when stored readiness is clear."""
+    if result.ready:
+        from data.pipelines.rfp_approval.synthesize import complete_if_ready
+
+        complete_if_ready(ticket, database_url=database_url)
+    return result
+
+
 def run_coordinator(
     ticket_id: UUID | str,
     *,
@@ -366,12 +394,20 @@ def run_coordinator(
     """Run assessment, arbitration, the CEO gate, and readiness.
 
     A second call with the same stored state does not add arbitration rows.
-    Department approval threads are left to their own checkpoints.
+    Department approval threads are left to their own checkpoints. When the
+    stored checklist is clear, the final document is written and the ticket
+    becomes ``done``. A ticket already ``done`` is not coordinated again.
     """
     ticket = _as_uuid(ticket_id)
+    if ticket_status(ticket) == "done":
+        return _done_result(ticket)
     config = _config(ticket)
     guard = max_arbitration_rounds() * 4 + 3
     result: CoordinatorResult | None = None
+
+    def finish(value: CoordinatorResult) -> CoordinatorResult:
+        return _finish(ticket, value, database_url)
+
     for _ in range(guard):
         with open_checkpointer(database_url) as saver:
             graph = compile_coordinator(saver, database_url=database_url, chat=chat)
@@ -384,19 +420,19 @@ def run_coordinator(
                 and not (snapshot.values or {}).get("applied_force")
                 and (snapshot.values or {}).get("digest") == digest
             ):
-                return _result(ticket, snapshot)
+                return finish(_result(ticket, snapshot))
             if _interrupt_value(snapshot) is not None:
                 _invoke(graph, Command(resume={"reopen": True}), config)
             _invoke(graph, {"ticket_id": str(ticket)}, config)
             result = _result(ticket, graph.get_state(config))
         if result.interrupted and not result.applied_force:
-            return result
+            return finish(result)
         if result.applied_force:
             continue
-        return result
+        return finish(result)
     if result is None:
         raise ApprovalGateError("coordinator did not run")
-    return result
+    return finish(result)
 
 
 def submit_ceo_decision(
@@ -417,6 +453,7 @@ def submit_ceo_decision(
     if decision not in _STORED:
         raise ApprovalGateError("CEO decision must be approve or reject")
     ticket = _as_uuid(ticket_id)
+    ensure_ticket_mutable(ticket)
     given = _money(annual_value_usd)
     config = _config(ticket)
     with open_checkpointer(database_url) as saver:

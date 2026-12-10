@@ -20,7 +20,9 @@ stops further regeneration and sets ``change_limit_reached``.
 
 ``start_approval`` and ``resume_approval`` are the entry points. A rejection
 ends that department's branch with ``phase='rejected'`` and ``blocking=True``.
-The ticket stays ``waiting_for_approval``. Other departments are not updated.
+The ticket stays ``waiting_for_approval`` until the coordinator reports it
+ready, which stores the final document and sets ``done``. Other departments
+are not updated by one department's decision.
 
 ``force_department_changes`` is the arbitration path. It does not impersonate
 the owner and it does not consume the owner's change-round cap.
@@ -449,6 +451,9 @@ def start_approval(
     concurrently, each on its own checkpointer connection.
     """
     ticket = _as_uuid(ticket_id)
+    from data.pipelines.rfp_approval.decisions import ensure_ticket_mutable
+
+    ensure_ticket_mutable(ticket)
     limit = _limit(max_change_rounds)
     with _ticket_start_lock(database_url, ticket):
         pauses = _start_locked(
@@ -510,6 +515,9 @@ def resume_approval(
     raises ``ApprovalGateError`` and does not write a checkpoint or a row.
     """
     ticket = _as_uuid(ticket_id)
+    from data.pipelines.rfp_approval.decisions import ensure_ticket_mutable
+
+    ensure_ticket_mutable(ticket)
     department = _validate_decision(department_id, decision, actor, comment)
     limit = _limit(max_change_rounds)
     config = _thread_config(ticket, department)
@@ -562,6 +570,9 @@ def force_department_changes(
     left as the human recorded it.
     """
     ticket = _as_uuid(ticket_id)
+    from data.pipelines.rfp_approval.decisions import ensure_ticket_mutable
+
+    ensure_ticket_mutable(ticket)
     department = assert_department_id(department_id)
     if not (isinstance(comment, str) and comment.strip()):
         raise ApprovalGateError("forced request_changes requires feedback")

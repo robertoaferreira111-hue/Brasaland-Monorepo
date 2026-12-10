@@ -1,7 +1,8 @@
 """Write department approval decisions and attributed manual annual values.
 
-Does not change ticket status or synthesize a final document. A manual value
-re-runs the coordinator only when the caller passes a database url.
+Decision writers do not compile a document. A manual value re-runs the
+coordinator when a database url is passed, and a ready ticket may then
+complete. A ticket already in ``done`` refuses further decision writes.
 """
 
 from __future__ import annotations
@@ -37,6 +38,23 @@ from data.pipelines.rfp_intake.models import DepartmentSection, RfpMetadata, Tic
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+DONE_REFUSAL = "ticket is done; further approval changes are refused"
+
+
+def ticket_status(ticket_id: UUID) -> str | None:
+    with session() as db:
+        row = db.exec(select(Ticket).where(Ticket.ticket_id == ticket_id)).one_or_none()
+        if row is None:
+            return None
+        return row.status
+
+
+def ensure_ticket_mutable(ticket_id: UUID) -> None:
+    """Refuse department, arbitration, CEO, and manual-value writes after done."""
+    if ticket_status(ticket_id) == "done":
+        raise DomainConstraintError(DONE_REFUSAL)
 
 
 def _note(comment: str | None) -> str | None:
@@ -86,6 +104,7 @@ def record_department_decision(
     When ``idempotency_key`` is set, a second call with that key returns the
     existing row and does not write another one.
     """
+    ensure_ticket_mutable(ticket_id)
     department = assert_department_id(department_id)
     owner = DEPARTMENTS[department].owner
     if actor != owner:
@@ -160,6 +179,7 @@ def record_ceo_decision(
     ``annual_value_usd`` is the figure the decision was given for. A later
     estimate that differs from it does not reuse this row.
     """
+    ensure_ticket_mutable(ticket_id)
     if decision not in RECORDED_DECISIONS:
         raise DomainConstraintError(
             f"invalid decision {decision!r}; expected one of {sorted(RECORDED_DECISIONS)}"
@@ -219,6 +239,7 @@ def record_arbitration_decision(
     The actor is the arbitration node. The comment names the trigger and the
     designated arbiter. Prior decision rows stay in the table.
     """
+    ensure_ticket_mutable(ticket_id)
     department = assert_department_id(department_id)
     if trigger_id not in comment or arbiter not in comment:
         raise DomainConstraintError(
@@ -280,6 +301,7 @@ def record_manual_annual_value(
     chat: Any | None = None,
 ) -> ManualAnnualValueRow:
     """Append Camila Ospina's manual USD/year figure. Does not invent a number."""
+    ensure_ticket_mutable(ticket_id)
     owner = DEPARTMENTS["marketing"].owner
     if amount_usd is None or amount_usd < 0:
         raise DomainConstraintError(

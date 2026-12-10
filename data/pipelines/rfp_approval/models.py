@@ -65,7 +65,7 @@ class ApprovalDecision(SQLModel, table=True):
 
 
 class FinalDocument(SQLModel, table=True):
-    """One generated proposal per ticket. BRIEFING §2.3. Not a synthesizer."""
+    """One compiled proposal per ticket. BRIEFING §2.3."""
 
     __tablename__ = "final_documents"
     __table_args__ = {"schema": "rfp_intake"}
@@ -74,9 +74,18 @@ class FinalDocument(SQLModel, table=True):
         primary_key=True, foreign_key="rfp_intake.tickets.ticket_id"
     )
     sections: list[Any] = Field(sa_column=Column(JSONB, nullable=False))
+    document_markdown: str | None = Field(
+        default=None, sa_column=Column(Text, nullable=True)
+    )
+    content_sha256: str | None = Field(
+        default=None, sa_column=Column(Text, nullable=True)
+    )
     total_estimated_value: Decimal | None = Field(
         default=None,
         sa_column=Column(Numeric(14, 2), nullable=True),
+    )
+    value_source: str | None = Field(
+        default=None, sa_column=Column(Text, nullable=True)
     )
     generated_at: datetime = Field(
         sa_column=Column(DateTime(timezone=True), nullable=False)

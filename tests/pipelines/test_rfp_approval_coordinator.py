@@ -49,6 +49,7 @@ from data.pipelines.rfp_approval.graph import (  # noqa: E402
 from data.pipelines.rfp_approval.models import (  # noqa: E402
     ApprovalDecision,
     ArbitrationRecord,
+    FinalDocument,
 )
 from data.pipelines.rfp_approval.threads import (  # noqa: E402
     coordinator_thread_id,
@@ -86,6 +87,7 @@ def _apply(conn, paths) -> None:
 def engine(monkeypatch: pytest.MonkeyPatch):
     url = _database_url()
     monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.delenv("RFP_FX_COP_PER_USD", raising=False)
     clear_settings_cache()
     reset_engine()
     eng = create_engine(url, pool_pre_ping=True)
@@ -100,6 +102,14 @@ def engine(monkeypatch: pytest.MonkeyPatch):
 
 def _url() -> str:
     return os.environ["DATABASE_URL"]
+
+
+def _documents(ticket_id) -> int:
+    with session() as db:
+        rows = list(
+            db.exec(select(FinalDocument).where(FinalDocument.ticket_id == ticket_id)).all()
+        )
+        return len(rows)
 
 
 def _chat(text: str):
@@ -633,7 +643,8 @@ def test_ceo_approve_and_ceo_reject(engine) -> None:
     )
     assert approved.ready is True
     assert approved.interrupted is False
-    assert _ticket_status(approved_ticket) == "waiting_for_approval"
+    assert _ticket_status(approved_ticket) == "done"
+    assert _documents(approved_ticket) == 1
     ceo_rows = [row for row in _decisions(approved_ticket) if row[0] is None]
     assert ceo_rows[-1][1:] == ("approved", CEO_NAME, "Approved for this value.", Decimal("80000.00"))
 
@@ -664,6 +675,7 @@ def test_ceo_approve_and_ceo_reject(engine) -> None:
     assert still.interrupted is False
     assert "ceo_rejected" in still.reasons
     assert _ticket_status(rejected_ticket) == "waiting_for_approval"
+    assert _documents(rejected_ticket) == 0
 
 
 def test_unknown_annual_value_blocks_until_camila_records_one(engine) -> None:
@@ -700,14 +712,6 @@ def test_unknown_annual_value_blocks_until_camila_records_one(engine) -> None:
 def test_changed_annual_value_reopens_the_ceo_gate(engine) -> None:
     ticket_id = _seed({"marketing": "Original marketing draft."}, budget="$80,000 USD")
     start_approval(ticket_id, database_url=_url(), chat=_chat("unused"))
-    resume_approval(
-        ticket_id,
-        "marketing",
-        "approve",
-        DEPARTMENTS["marketing"].owner,
-        database_url=_url(),
-        chat=_chat("unused"),
-    )
     submit_ceo_decision(
         ticket_id,
         "approve",
@@ -716,6 +720,8 @@ def test_changed_annual_value_reopens_the_ceo_gate(engine) -> None:
         database_url=_url(),
         chat=_chat("unused"),
     )
+    assert _ticket_status(ticket_id) == "waiting_for_approval"
+    assert _documents(ticket_id) == 0
     _budget(ticket_id, "$90,000 USD")
     reopened = run_coordinator(ticket_id, database_url=_url(), chat=_chat("unused"))
     assert reopened.ready is False
@@ -732,6 +738,15 @@ def test_changed_annual_value_reopens_the_ceo_gate(engine) -> None:
             chat=_chat("unused"),
         )
     assert run_coordinator(ticket_id, database_url=_url()).interrupted is True
+    resume_approval(
+        ticket_id,
+        "marketing",
+        "approve",
+        DEPARTMENTS["marketing"].owner,
+        database_url=_url(),
+        chat=_chat("unused"),
+    )
+    assert _ticket_status(ticket_id) == "waiting_for_approval"
     cleared = submit_ceo_decision(
         ticket_id,
         "approve",
@@ -741,6 +756,8 @@ def test_changed_annual_value_reopens_the_ceo_gate(engine) -> None:
         chat=_chat("unused"),
     )
     assert cleared.ready is True
+    assert _ticket_status(ticket_id) == "done"
+    assert _documents(ticket_id) == 1
     amounts = [row[4] for row in _decisions(ticket_id) if row[0] is None and row[1] == "approved"]
     assert amounts == [Decimal("80000.00"), Decimal("90000.00")]
 

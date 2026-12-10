@@ -12,8 +12,9 @@ import sys
 import threading
 from collections.abc import Iterator
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import (
@@ -22,6 +23,7 @@ from fastapi import (
     File,
     HTTPException,
     Query,
+    Response,
     UploadFile,
     status,
 )
@@ -40,6 +42,7 @@ logger = logging.getLogger("brasaland.rfp")
 # and Part 2 onto daemon threads so POST can return 202 and close the request.
 _INTAKE_THREADS: list[threading.Thread] = []
 _RESPONSE_THREADS: list[threading.Thread] = []
+_APPROVAL_THREADS: list[threading.Thread] = []
 
 
 def _enqueue_intake(ticket_id: UUID) -> None:
@@ -86,6 +89,9 @@ if str(_REPO) not in sys.path:
 
 from data.pipelines.rfp_intake.constants import (  # noqa: E402
     DEFAULT_STALL_THRESHOLD_SECONDS,
+    DEPARTMENTS,
+    DomainConstraintError,
+    assert_department_id,
 )
 from data.pipelines.rfp_intake.db import get_engine  # noqa: E402
 from data.pipelines.rfp_intake.models import (  # noqa: E402
@@ -95,6 +101,23 @@ from data.pipelines.rfp_intake.models import (  # noqa: E402
 )
 from data.pipelines.rfp_intake.runner import run_intake  # noqa: E402
 from data.pipelines.rfp_intake.storage import delete_pdf, store_pdf  # noqa: E402
+from data.pipelines.rfp_approval.config import CEO_NAME  # noqa: E402
+from data.pipelines.rfp_approval.coordinator import submit_ceo_decision  # noqa: E402
+from data.pipelines.rfp_approval.decisions import (  # noqa: E402
+    ensure_ticket_mutable,
+    record_manual_annual_value,
+)
+from data.pipelines.rfp_approval.graph import (  # noqa: E402
+    ApprovalGateError,
+    resume_approval,
+    start_approval,
+)
+from data.pipelines.rfp_approval.models import FinalDocument  # noqa: E402
+from data.pipelines.rfp_approval.synthesize import (  # noqa: E402
+    approval_overview,
+    approval_progress,
+)
+from data.pipelines.rfp_approval.trace import ticket_trace  # noqa: E402
 from data.pipelines.rfp_response.claim import ClaimRejected, claim_for_drafting  # noqa: E402
 from data.pipelines.rfp_response.loop import run_response  # noqa: E402
 from data.pipelines.rfp_response.synthesizer import part2_progress  # noqa: E402
@@ -192,6 +215,7 @@ class TicketDetail(BaseModel):
     assignment_tickets: list[dict[str, Any]] = Field(default_factory=list)
     part2_progress: dict[str, Any] | None = None
     average_iterations: float | None = None
+    approval_progress: dict[str, Any] | None = None
 
 
 class GenerateAccepted(BaseModel):
@@ -214,6 +238,7 @@ class TicketListItem(BaseModel):
     stalled: bool = False
     client_name: str | None = None
     part2_progress: dict[str, Any] | None = None
+    approval_progress: dict[str, Any] | None = None
 
 
 class TicketListResponse(BaseModel):
@@ -390,6 +415,7 @@ def _ticket_detail(
         assignment_tickets=assignments,
         part2_progress=progress,
         average_iterations=avg,
+        approval_progress=_approval_progress_or_none(ticket.ticket_id),
     )
 
 
@@ -563,7 +589,394 @@ def list_tickets(
                     section_by_ticket.get(row.ticket_id, []),
                     stall_seconds=_stall_threshold_seconds(),
                 ),
+                approval_progress=_approval_progress_or_none(row.ticket_id),
             )
             for row in rows
         ],
+    )
+
+
+class ApprovalAccepted(BaseModel):
+    """Staff JWT proves a logged-in user. The owner or CEO name is a separate input."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ticket_id: UUID
+    accepted: bool = True
+
+
+class DepartmentDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["approve", "reject", "request_changes"]
+    actor: str = Field(min_length=1)
+    comment: str | None = None
+
+
+class CeoDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["approve", "reject"]
+    actor: str = Field(min_length=1)
+    annual_value_usd: Decimal
+    comment: str | None = None
+
+
+class ManualAnnualValueRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    amount_usd: Decimal
+
+
+class DepartmentOverview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    department_id: str
+    approval_status: str | None = None
+    owner: str
+    approver: str | None = None
+    approved_at: str | None = None
+    approval_time_seconds: int | None = None
+    change_rounds: int
+    change_limit_reached: bool
+    needs_human_review: bool
+    awaiting_decision: bool
+    draft: str | None = None
+    evaluation: dict[str, Any] | None = None
+
+
+class DecisionView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision_id: str
+    department_id: str | None = None
+    decision: str
+    actor: str
+    comment: str | None = None
+    annual_value_usd: str | None = None
+    created_at: str
+
+
+class ArbitrationView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    trigger_id: str
+    recorded: bool
+    outcome: str | None = None
+    resolution: str | None = None
+    reason: str | None = None
+    round: int | None = None
+
+
+class AnnualValueView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    amount_usd: str | None = None
+    source: str
+    actor: str | None = None
+    above_threshold: bool | None = None
+
+
+class FinalDocumentAvailability(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    available: bool
+    content_sha256: str | None = None
+    generated_at: str | None = None
+
+
+class CeoGateView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    awaiting_decision: bool
+    annual_value_usd: str | None = None
+    source: str | None = None
+    actor: str | None = None
+    departments_continue: bool | None = None
+
+
+class ApprovalOverview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ticket_id: UUID
+    status: str
+    ready: bool
+    reasons: list[str]
+    proposal_cycle_time_seconds: int | None = None
+    annual_value: AnnualValueView
+    final_document: FinalDocumentAvailability
+    ceo_gate: CeoGateView
+    departments: list[DepartmentOverview]
+    decisions: list[DecisionView]
+    arbitration: list[ArbitrationView]
+
+
+class ApprovalTraceResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ticket_id: UUID
+    traces: list[dict[str, Any]]
+
+
+class FinalDocumentResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ticket_id: UUID
+    document_markdown: str
+    content_sha256: str
+    total_estimated_value: str | None = None
+    value_source: str | None = None
+    generated_at: datetime
+    sections: list[dict[str, Any]]
+
+
+def join_approval_threads(timeout: float = 30.0) -> None:
+    """Test helper: wait for approval threads started by this process."""
+    for thread in list(_APPROVAL_THREADS):
+        thread.join(timeout=timeout)
+
+
+def _approval_progress_or_none(ticket_id: UUID) -> dict[str, Any] | None:
+    """Progress for a stored ticket. An unsaved detail object has none."""
+    try:
+        return approval_progress(ticket_id)
+    except ApprovalGateError:
+        return None
+    except RuntimeError as exc:
+        if "DATABASE_URL" in str(exc):
+            return None
+        raise
+
+
+def _approval_database_url() -> str:
+    url = get_settings().database_url
+    if not url:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=STORAGE_UNAVAILABLE,
+        )
+    return url
+
+
+def _approval_http(exc: Exception) -> HTTPException:
+    if isinstance(exc, (ApprovalGateError, DomainConstraintError)):
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    if isinstance(exc, ValueError):
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    raise exc
+
+
+def _require_ticket(db: Session, ticket_id: UUID) -> Ticket:
+    try:
+        row = db.exec(select(Ticket).where(Ticket.ticket_id == ticket_id)).one_or_none()
+    except Exception as exc:  # noqa: BLE001
+        raise _storage_unavailable(exc) from exc
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="ticket not found")
+    return row
+
+
+def _enqueue_approval(name: str, target: Any, kwargs: dict[str, Any]) -> None:
+    def run() -> None:
+        try:
+            target(**kwargs)
+        except Exception:
+            logger.exception("approval task %s failed", name)
+
+    thread = threading.Thread(target=run, name=name, daemon=True)
+    thread.start()
+    _APPROVAL_THREADS.append(thread)
+
+
+def _accepted(ticket_id: UUID) -> ApprovalAccepted:
+    return ApprovalAccepted(ticket_id=ticket_id, accepted=True)
+
+
+@router.post(
+    "/tickets/{ticket_id}/approval/start",
+    response_model=ApprovalAccepted,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def start_ticket_approval(
+    ticket_id: UUID,
+    db: Annotated[Session, Depends(get_rfp_db)],
+) -> ApprovalAccepted:
+    _require_ticket(db, ticket_id)
+    try:
+        ensure_ticket_mutable(ticket_id)
+    except DomainConstraintError as exc:
+        raise _approval_http(exc) from exc
+    url = _approval_database_url()
+    _enqueue_approval(
+        f"rfp-approval-start-{ticket_id}",
+        start_approval,
+        {"ticket_id": ticket_id, "database_url": url},
+    )
+    return _accepted(ticket_id)
+
+
+@router.get("/tickets/{ticket_id}/approval", response_model=ApprovalOverview)
+def get_approval_overview(
+    ticket_id: UUID,
+    db: Annotated[Session, Depends(get_rfp_db)],
+) -> ApprovalOverview:
+    _require_ticket(db, ticket_id)
+    try:
+        payload = approval_overview(ticket_id, database_url=_approval_database_url())
+    except (ApprovalGateError, DomainConstraintError, ValueError) as exc:
+        raise _approval_http(exc) from exc
+    return ApprovalOverview.model_validate(payload)
+
+
+@router.post(
+    "/tickets/{ticket_id}/approval/decisions/{department_id}",
+    response_model=ApprovalAccepted,
+)
+def submit_department_decision(
+    ticket_id: UUID,
+    department_id: str,
+    body: DepartmentDecisionRequest,
+    response: Response,
+    db: Annotated[Session, Depends(get_rfp_db)],
+) -> ApprovalAccepted:
+    _require_ticket(db, ticket_id)
+    try:
+        department = assert_department_id(department_id)
+    except ValueError as exc:
+        raise _approval_http(exc) from exc
+    owner = DEPARTMENTS[department].owner
+    if body.actor != owner:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"actor {body.actor!r} cannot decide for {department}; owner is {owner}",
+        )
+    if body.decision == "request_changes" and not (body.comment or "").strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="request_changes requires a comment",
+        )
+    try:
+        ensure_ticket_mutable(ticket_id)
+    except DomainConstraintError as exc:
+        raise _approval_http(exc) from exc
+    url = _approval_database_url()
+    kwargs = {
+        "ticket_id": ticket_id,
+        "department_id": department,
+        "decision": body.decision,
+        "actor": body.actor,
+        "comment": body.comment,
+        "database_url": url,
+    }
+    if body.decision == "request_changes":
+        response.status_code = status.HTTP_202_ACCEPTED
+        _enqueue_approval(f"rfp-approval-decision-{ticket_id}-{department}", resume_approval, kwargs)
+        return ApprovalAccepted(ticket_id=ticket_id, accepted=True)
+    try:
+        resume_approval(**kwargs)
+    except (ApprovalGateError, DomainConstraintError, ValueError) as exc:
+        raise _approval_http(exc) from exc
+    return _accepted(ticket_id)
+
+
+@router.post(
+    "/tickets/{ticket_id}/approval/ceo",
+    response_model=ApprovalAccepted,
+)
+def submit_ceo(
+    ticket_id: UUID,
+    body: CeoDecisionRequest,
+    db: Annotated[Session, Depends(get_rfp_db)],
+) -> ApprovalAccepted:
+    _require_ticket(db, ticket_id)
+    if body.actor != CEO_NAME:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"actor {body.actor!r} cannot decide the CEO gate; authority is {CEO_NAME}",
+        )
+    if body.annual_value_usd < 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="annual value must be a non-negative USD amount",
+        )
+    try:
+        submit_ceo_decision(
+            ticket_id,
+            body.decision,
+            body.actor,
+            annual_value_usd=body.annual_value_usd,
+            comment=body.comment,
+            database_url=_approval_database_url(),
+        )
+    except (ApprovalGateError, DomainConstraintError, ValueError) as exc:
+        raise _approval_http(exc) from exc
+    return _accepted(ticket_id)
+
+
+@router.post(
+    "/tickets/{ticket_id}/approval/annual-value",
+    response_model=ApprovalAccepted,
+)
+def submit_manual_annual_value(
+    ticket_id: UUID,
+    body: ManualAnnualValueRequest,
+    db: Annotated[Session, Depends(get_rfp_db)],
+) -> ApprovalAccepted:
+    """Record Camila Ospina's figure. The route does not accept a different actor."""
+    _require_ticket(db, ticket_id)
+    if body.amount_usd < 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="manual annual value must be a non-negative USD amount",
+        )
+    try:
+        record_manual_annual_value(
+            ticket_id,
+            body.amount_usd,
+            database_url=_approval_database_url(),
+        )
+    except (ApprovalGateError, DomainConstraintError, ValueError) as exc:
+        raise _approval_http(exc) from exc
+    return _accepted(ticket_id)
+
+
+@router.get("/tickets/{ticket_id}/approval/trace", response_model=ApprovalTraceResponse)
+def get_approval_trace(
+    ticket_id: UUID,
+    db: Annotated[Session, Depends(get_rfp_db)],
+) -> ApprovalTraceResponse:
+    _require_ticket(db, ticket_id)
+    try:
+        traces = ticket_trace(ticket_id)
+    except (ApprovalGateError, DomainConstraintError, ValueError) as exc:
+        raise _approval_http(exc) from exc
+    return ApprovalTraceResponse(ticket_id=ticket_id, traces=traces)
+
+
+@router.get("/tickets/{ticket_id}/approval/document", response_model=FinalDocumentResponse)
+def get_final_document(
+    ticket_id: UUID,
+    db: Annotated[Session, Depends(get_rfp_db)],
+) -> FinalDocumentResponse:
+    ticket = _require_ticket(db, ticket_id)
+    try:
+        row = db.exec(
+            select(FinalDocument).where(FinalDocument.ticket_id == ticket_id)
+        ).one_or_none()
+    except Exception as exc:  # noqa: BLE001
+        raise _storage_unavailable(exc) from exc
+    if ticket.status != "done" or row is None or not row.document_markdown or not row.content_sha256:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="final document is not ready",
+        )
+    amount = None if row.total_estimated_value is None else format(row.total_estimated_value, "f")
+    return FinalDocumentResponse(
+        ticket_id=ticket_id,
+        document_markdown=row.document_markdown,
+        content_sha256=row.content_sha256,
+        total_estimated_value=amount,
+        value_source=row.value_source,
+        generated_at=row.generated_at,
+        sections=list(row.sections or []),
     )
