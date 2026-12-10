@@ -132,7 +132,13 @@ class ApprovalTrace(SQLModel, table=True):
 
 
 class SectionFact(SQLModel, table=True):
-    """One structured figure, or an explicit absence, for one draft version."""
+    """One structured figure for one draft version.
+
+    ``status`` is ``present``, ``absent``, or ``ambiguous``. ``absent_reason``
+    is null for a present value. Absent reasons are ``not_stated`` and
+    ``currency_not_stated``. Ambiguous reasons are ``conflicting_values``,
+    ``unclear_unit_basis``, and ``unclear_currency``.
+    """
 
     __tablename__ = "section_facts"
     __table_args__ = (

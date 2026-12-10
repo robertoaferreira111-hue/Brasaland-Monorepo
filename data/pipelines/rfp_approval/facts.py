@@ -1,11 +1,25 @@
 """Structured figures for one department draft.
 
 Extraction is deterministic. A number is kept only when that number appears
-in the draft. A figure the draft does not state is stored as absent, with a
-reason. No counterpart currency is calculated. Setup-day detection uses the
-Part 2 business-day pattern and ``_numeric_under_ten``. Unsourced-figure
-detection uses ``detect_unsourced_figures`` and does not delete a number that
-the draft itself states.
+in the supporting span. Nothing is inferred, estimated, or converted. A
+configured ``RFP_FX_COP_PER_USD`` rate is never used to fill a missing currency.
+A clause the draft labels as a reference conversion, or as not an RFP figure,
+is not stored as a price or a cost.
+
+Each fact is one of three outcomes:
+
+- ``present`` — one comparable value, with its span.
+- ``absent`` — the draft does not state it. ``absent_reason`` is one of
+  ``not_stated`` or ``currency_not_stated``.
+- ``ambiguous`` — the draft states a figure that cannot be compared.
+  ``absent_reason`` is one of ``conflicting_values`` (more than one amount,
+  including a range), ``unclear_unit_basis`` (money with no per-cover,
+  per-event, or total basis), or ``unclear_currency`` (no COP or USD).
+  The amount is left empty. The span still quotes the draft.
+
+Setup-day detection uses the Part 2 business-day pattern and
+``_numeric_under_ten``. Unsourced-figure detection uses
+``detect_unsourced_figures`` and does not delete a number the draft states.
 
 Current facts are those whose ``draft_sha256`` matches the draft stored on
 the section. Older rows stay in the table and are not returned as current.
@@ -46,11 +60,24 @@ _COST = re.compile(
     r"ingredient|cost estimate|food cost|costo de",
     re.IGNORECASE,
 )
-_VALID_FOR = re.compile(
-    r"valid(?:ity)?(?:\s+\w+){0,3}\s+(\d+)\s+days?\b",
+_VALID_WORD = re.compile(r"\bvalid(?:ity)?\b", re.IGNORECASE)
+_DAY_COUNT = re.compile(r"(\d+)\s+days?\b", re.IGNORECASE)
+_CONVERSION_CLAUSE = re.compile(
+    r"\b(?:equivalent to|reference conversion only|this conversion is not an rfp figure)\b",
     re.IGNORECASE,
 )
+_CURRENCY_WORD = re.compile(r"\b(USD|COP)\b", re.IGNORECASE)
+_TRAILING_CURRENCY = re.compile(r"[\s\*]*(USD|COP)\b", re.IGNORECASE)
+_RANGE_TAIL = re.compile(
+    r"\s*[–—-]\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\b"
+)
 _CURRENCIES = ("COP", "USD")
+ABSENT_NOT_STATED = "not_stated"
+ABSENT_CURRENCY_NOT_STATED = "currency_not_stated"
+AMBIGUOUS_CONFLICTING_VALUES = "conflicting_values"
+AMBIGUOUS_UNCLEAR_UNIT_BASIS = "unclear_unit_basis"
+AMBIGUOUS_UNCLEAR_CURRENCY = "unclear_currency"
+_PRICE_FIELDS = ("price_per_cover", "price_per_event")
 
 
 def draft_sha256(draft: str | None) -> str:
@@ -83,10 +110,32 @@ def _sentences(draft: str) -> list[tuple[int, int, str]]:
     return spans
 
 
-def _currency(token: str) -> str:
-    if "COP" in token.upper():
+def _resolve_currency(token: str, clause: str, after: str) -> str | None:
+    """Read COP or USD from the amount's own token or the same clause.
+
+    A bare ``$`` becomes USD only when the kept clause names USD and does not
+    also name COP. Otherwise the currency stays unclear.
+    """
+    upper = token.upper()
+    if "COP" in upper:
         return "COP"
-    return "USD"
+    if "USD" in upper or "US$" in upper:
+        return "USD"
+    trailing = _TRAILING_CURRENCY.match(after)
+    if trailing:
+        return trailing.group(1).upper()
+    names = {match.group(1).upper() for match in _CURRENCY_WORD.finditer(clause)}
+    if names == {"USD"}:
+        return "USD"
+    return None
+
+
+def _kept_clause(sentence: str) -> str:
+    """Drop a labeled reference conversion. The stated figure before it remains."""
+    marker = _CONVERSION_CLAUSE.search(sentence)
+    if marker is None:
+        return sentence
+    return sentence[: marker.start()]
 
 
 def _basis(sentence: str) -> str | None:
@@ -104,56 +153,144 @@ def _unsourced_tokens(draft: str, handoff: str, fx_rate: float | None) -> set[st
     return {finding.figure.replace(",", "") for finding in findings}
 
 
+def _money_row(
+    *,
+    field: str,
+    status: str,
+    currency: str | None,
+    unit_basis: str | None,
+    amount: Decimal | None,
+    span_start: int,
+    span_end: int,
+    span_text: str,
+    reason: str | None,
+    handoff_sourced: bool | None,
+    fact_key: str,
+) -> dict[str, Any]:
+    return {
+        "field": field,
+        "status": status,
+        "currency": currency,
+        "unit_basis": unit_basis,
+        "amount": amount,
+        "quantity": None,
+        "span_start": span_start,
+        "span_end": span_end,
+        "span_text": span_text,
+        "absent_reason": reason,
+        "handoff_sourced": handoff_sourced,
+        "fact_key": fact_key,
+    }
+
+
 def _money_facts(
     draft: str,
     unsourced: set[str],
 ) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
-    for sent_start, _sent_end, sentence in _sentences(draft):
-        monies = list(_MONEY.finditer(sentence))
-        if not monies:
-            continue
-        if _COST.search(sentence):
-            field = "ingredient_cost"
-            basis = _basis(sentence)
-            if basis is None:
-                continue
-        elif _PER_COVER.search(sentence):
-            field = "price_per_cover"
-            basis = "per_cover"
-        elif _PER_EVENT.search(sentence):
-            field = "price_per_event"
-            basis = "per_event"
-        else:
-            continue
-        for match in monies:
+    text = draft or ""
+    for sent_start, _sent_end, sentence in _sentences(text):
+        clause = _kept_clause(sentence)
+        hits: list[dict[str, Any]] = []
+        for match in _MONEY.finditer(clause):
             raw = match.group("num1") or match.group("num2") or ""
-            cur = match.group("cur1") or match.group("cur2") or ""
+            token = match.group("cur1") or match.group("cur2") or ""
             amount = _parse(raw)
-            span_start = sent_start + match.start()
-            span_end = sent_start + match.end()
-            span_text = draft[span_start:span_end]
-            if amount is None or span_text != match.group(0):
+            if amount is None or raw.replace(",", "") not in match.group(0).replace(",", ""):
                 continue
-            if raw.replace(",", "") not in span_text.replace(",", ""):
-                continue
-            currency = _currency(cur)
-            found.append(
+            currency = _resolve_currency(token, clause, clause[match.end() :])
+            hits.append(
                 {
-                    "field": field,
-                    "status": "present",
-                    "currency": currency,
-                    "unit_basis": basis,
                     "amount": amount,
-                    "quantity": None,
-                    "span_start": span_start,
-                    "span_end": span_end,
-                    "span_text": span_text,
-                    "absent_reason": None,
-                    "handoff_sourced": raw.replace(",", "") not in unsourced,
-                    "fact_key": f"{field}:{currency}:{basis}",
+                    "raw": raw.replace(",", ""),
+                    "currency": currency,
+                    "start": sent_start + match.start(),
+                    "end": sent_start + match.end(),
                 }
             )
+            tail = _RANGE_TAIL.match(clause[match.end() :])
+            if tail:
+                raw_tail = tail.group(1)
+                amount_tail = _parse(raw_tail)
+                if amount_tail is not None:
+                    hits.append(
+                        {
+                            "amount": amount_tail,
+                            "raw": raw_tail.replace(",", ""),
+                            "currency": currency,
+                            "start": sent_start + match.end() + tail.start(),
+                            "end": sent_start + match.end() + tail.end(),
+                        }
+                    )
+        if not hits:
+            continue
+        if _COST.search(clause):
+            fields = ["ingredient_cost"]
+            basis = _basis(clause)
+        elif _PER_COVER.search(clause):
+            fields = ["price_per_cover"]
+            basis = "per_cover"
+        elif _PER_EVENT.search(clause):
+            fields = ["price_per_event"]
+            basis = "per_event"
+        else:
+            fields = list(_PRICE_FIELDS)
+            basis = None
+        grouped: dict[str | None, list[dict[str, Any]]] = {}
+        for hit in hits:
+            grouped.setdefault(hit["currency"], []).append(hit)
+        for field in fields:
+            for currency, group in grouped.items():
+                span_start = min(hit["start"] for hit in group)
+                span_end = max(hit["end"] for hit in group)
+                tail = _TRAILING_CURRENCY.match(text[span_end:])
+                if tail and tail.group(1).upper() == (currency or ""):
+                    span_end += tail.end()
+                span_text = text[span_start:span_end]
+                amounts = {hit["amount"] for hit in group}
+                if any(hit["raw"] not in span_text.replace(",", "") for hit in group):
+                    continue
+                if currency is None or basis is None or len(amounts) != 1:
+                    if currency is None:
+                        reason = AMBIGUOUS_UNCLEAR_CURRENCY
+                    elif len(amounts) != 1:
+                        reason = AMBIGUOUS_CONFLICTING_VALUES
+                    else:
+                        reason = AMBIGUOUS_UNCLEAR_UNIT_BASIS
+                    key_currency = currency or "-"
+                    found.append(
+                        _money_row(
+                            field=field,
+                            status="ambiguous",
+                            currency=currency,
+                            unit_basis=basis,
+                            amount=None,
+                            span_start=span_start,
+                            span_end=span_end,
+                            span_text=span_text,
+                            reason=reason,
+                            handoff_sourced=None,
+                            fact_key=f"{field}:{key_currency}:ambiguous",
+                        )
+                    )
+                    continue
+                amount = next(iter(amounts))
+                raw = next(hit["raw"] for hit in group)
+                found.append(
+                    _money_row(
+                        field=field,
+                        status="present",
+                        currency=currency,
+                        unit_basis=basis,
+                        amount=amount,
+                        span_start=span_start,
+                        span_end=span_end,
+                        span_text=span_text,
+                        reason=None,
+                        handoff_sourced=raw not in unsourced,
+                        fact_key=f"{field}:{currency}:{basis}",
+                    )
+                )
     return found
 
 
@@ -194,11 +331,49 @@ def _setup_facts(draft: str) -> list[dict[str, Any]]:
     return found
 
 
+def _validity_hit(text: str, days: re.Match[str]) -> dict[str, Any] | None:
+    window_start = max(0, days.start() - 60)
+    words = list(_VALID_WORD.finditer(text[window_start : days.start()]))
+    if not words:
+        return None
+    span_start = window_start + words[-1].start()
+    span_text = text[span_start : days.end()]
+    if days.group(1) not in span_text:
+        return None
+    return {
+        "span_start": span_start,
+        "span_end": days.end(),
+        "span_text": span_text,
+        "quantity": Decimal(days.group(1)),
+    }
+
+
 def _validity_facts(draft: str) -> list[dict[str, Any]]:
-    specific = _VALID_FOR.search(draft or "")
-    if specific:
-        days = int(specific.group(1))
-        span_text = specific.group(0)
+    text = draft or ""
+    hits = [
+        hit
+        for match in _DAY_COUNT.finditer(text)
+        if (hit := _validity_hit(text, match)) is not None
+    ]
+    if len({hit["quantity"] for hit in hits}) > 1:
+        return [
+            {
+                "field": "offer_validity",
+                "status": "ambiguous",
+                "currency": None,
+                "unit_basis": "days",
+                "amount": None,
+                "quantity": None,
+                "span_start": hits[0]["span_start"],
+                "span_end": hits[-1]["span_end"],
+                "span_text": text[hits[0]["span_start"] : hits[-1]["span_end"]],
+                "absent_reason": AMBIGUOUS_CONFLICTING_VALUES,
+                "handoff_sourced": None,
+                "fact_key": "offer_validity:-:ambiguous",
+            }
+        ]
+    if hits:
+        hit = min(hits, key=lambda item: item["span_end"] - item["span_start"])
         return [
             {
                 "field": "offer_validity",
@@ -206,17 +381,17 @@ def _validity_facts(draft: str) -> list[dict[str, Any]]:
                 "currency": None,
                 "unit_basis": "days",
                 "amount": None,
-                "quantity": Decimal(days),
-                "span_start": specific.start(),
-                "span_end": specific.end(),
-                "span_text": span_text,
+                "quantity": hit["quantity"],
+                "span_start": hit["span_start"],
+                "span_end": hit["span_end"],
+                "span_text": hit["span_text"],
                 "absent_reason": None,
                 "handoff_sourced": None,
                 "fact_key": "offer_validity:-:days",
             }
         ]
-    rule = _VALIDITY.search(draft or "")
-    if rule and (draft or "")[rule.start() : rule.end()] == rule.group(0):
+    rule = _VALIDITY.search(text)
+    if rule and text[rule.start() : rule.end()] == rule.group(0):
         return [
             {
                 "field": "offer_validity",
@@ -261,59 +436,60 @@ def extract_section_facts(
 ) -> list[dict[str, Any]]:
     """Derive facts for one draft. Does not read or write the database.
 
-    ``fx_rate`` is accepted so a caller can pass the configured rate. This
-    function does not convert a missing currency with it. When the rate is
-    unset, that is only a reason on the absent currency rows.
+    ``fx_rate`` is forwarded only to unsourced-figure detection. It is not
+    used to invent a missing currency or amount.
     """
     text = draft or ""
     rate = reference_fx_cop_per_usd() if fx_rate is None else fx_rate
     unsourced = _unsourced_tokens(text, handoff, rate)
-    present = _money_facts(text, unsourced) + _setup_facts(text) + _validity_facts(text)
-    rows = list(present)
-    fx_note = (
-        "currency is not stated in the draft"
-        if rate is None
-        else "currency is not stated in the draft; the configured rate is not used to invent it"
-    )
-    for field, basis in (
-        ("price_per_cover", "per_cover"),
-        ("price_per_event", "per_event"),
-    ):
-        stated = {row["currency"] for row in present if row["field"] == field}
+    extracted = _money_facts(text, unsourced) + _setup_facts(text) + _validity_facts(text)
+    rows = list(extracted)
+    for field in _PRICE_FIELDS:
+        existing = [row for row in extracted if row["field"] == field]
+        if any(row["status"] == "ambiguous" and row["currency"] is None for row in existing):
+            continue
+        stated = {row["currency"] for row in existing}
+        comparable = any(row["status"] in {"present", "ambiguous"} for row in existing)
         for currency in _CURRENCIES:
-            if currency not in stated:
-                rows.append(
-                    _absent(
-                        field,
-                        currency=currency,
-                        reason=fx_note,
-                        fact_key=f"{field}:{currency}:absent",
-                    )
+            if currency in stated:
+                continue
+            rows.append(
+                _absent(
+                    field,
+                    currency=currency,
+                    reason=(
+                        ABSENT_CURRENCY_NOT_STATED if comparable else ABSENT_NOT_STATED
+                    ),
+                    fact_key=f"{field}:{currency}:absent",
                 )
-    if not any(row["field"] == "ingredient_cost" and row["status"] == "present" for row in present):
+            )
+    if not any(
+        row["field"] == "ingredient_cost" and row["status"] in {"present", "ambiguous"}
+        for row in extracted
+    ):
         rows.append(
             _absent(
                 "ingredient_cost",
                 currency=None,
-                reason="ingredient or cost estimate is not stated with a currency and a unit basis",
+                reason=ABSENT_NOT_STATED,
                 fact_key="ingredient_cost:-:absent",
             )
         )
-    if not any(row["field"] == "setup_lead_time" for row in present):
+    if not any(row["field"] == "setup_lead_time" for row in extracted):
         rows.append(
             _absent(
                 "setup_lead_time",
                 currency=None,
-                reason="setup or delivery is not stated as a business-day count",
+                reason=ABSENT_NOT_STATED,
                 fact_key="setup_lead_time:-:absent",
             )
         )
-    if not any(row["field"] == "offer_validity" for row in present):
+    if not any(row["field"] == "offer_validity" for row in extracted):
         rows.append(
             _absent(
                 "offer_validity",
                 currency=None,
-                reason="offer validity period is not stated",
+                reason=ABSENT_NOT_STATED,
                 fact_key="offer_validity:-:absent",
             )
         )

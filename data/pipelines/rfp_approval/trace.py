@@ -146,5 +146,35 @@ def ticket_trace(ticket_id: UUID) -> list[dict[str, Any]]:
         return [_public(row) for row in ordered]
 
 
+def comment_fingerprint(comment: str | None) -> str:
+    """Short stable hash of a human comment. Empty and whitespace-only match."""
+    return hashlib.sha256((comment or "").strip().encode()).hexdigest()[:16]
+
+
 def trace_key(ticket_id: str, department_id: str, *parts: object) -> str:
     return ":".join([ticket_id, department_id, *[str(part) for part in parts]])
+
+
+def resume_trace_key(
+    ticket_id: str,
+    department_id: str,
+    change_rounds: int,
+    draft_sha256: str,
+    decision: object,
+    comment: str | None,
+) -> str:
+    """One resume row per decision verb, draft, round, and comment.
+
+    The same verb on the same draft and round with a different comment is a
+    different execution and must not reuse the earlier trace row.
+    """
+    return trace_key(
+        ticket_id,
+        department_id,
+        "present",
+        "resume",
+        change_rounds,
+        draft_sha256,
+        decision,
+        comment_fingerprint(comment),
+    )

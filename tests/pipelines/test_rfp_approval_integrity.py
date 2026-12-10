@@ -11,6 +11,7 @@ import os
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 from decimal import Decimal
 from importlib.metadata import version
 from pathlib import Path
@@ -46,7 +47,11 @@ from data.pipelines.rfp_approval.graph import (  # noqa: E402
 )
 from data.pipelines.rfp_approval.models import ApprovalDecision  # noqa: E402
 from data.pipelines.rfp_approval.threads import department_thread_id  # noqa: E402
-from data.pipelines.rfp_approval.trace import ticket_trace  # noqa: E402
+from data.pipelines.rfp_approval.trace import (  # noqa: E402
+    append_trace,
+    resume_trace_key,
+    ticket_trace,
+)
 from data.pipelines.rfp_intake.constants import DEPARTMENTS  # noqa: E402
 from data.pipelines.rfp_intake.db import reset_engine, session  # noqa: E402
 from data.pipelines.rfp_intake.migrations import RFP_MIGRATIONS  # noqa: E402
@@ -336,6 +341,51 @@ def test_starts_for_different_tickets_do_not_block_each_other(engine) -> None:
     assert errors == []
 
 
+def test_resume_trace_keeps_same_verb_with_different_comments(engine) -> None:
+    ticket_id = _seed("marketing")
+    draft_hash = "abc123"
+    first = resume_trace_key(
+        str(ticket_id), "marketing", 0, draft_hash, "approve", "Ship it"
+    )
+    second = resume_trace_key(
+        str(ticket_id), "marketing", 0, draft_hash, "approve", "Ship the revised price"
+    )
+    assert first != second
+    when = datetime.now(timezone.utc)
+    for key, comment in ((first, "Ship it"), (second, "Ship the revised price")):
+        append_trace(
+            ticket_id=ticket_id,
+            department_id="marketing",
+            thread_id=department_thread_id(ticket_id, "marketing"),
+            node="present",
+            actor="Camila Ospina",
+            status="completed",
+            started_at=when,
+            finished_at=when,
+            input_summary={"change_rounds": 0},
+            output_summary={"decision": "approve", "comment": comment},
+            idempotency_key=key,
+        )
+    rows = [row for row in ticket_trace(ticket_id) if row["node"] == "present"]
+    assert [row["output_summary"]["comment"] for row in rows] == [
+        "Ship it",
+        "Ship the revised price",
+    ]
+    assert append_trace(
+        ticket_id=ticket_id,
+        department_id="marketing",
+        thread_id=department_thread_id(ticket_id, "marketing"),
+        node="present",
+        actor="Camila Ospina",
+        status="completed",
+        started_at=when,
+        finished_at=when,
+        input_summary={},
+        output_summary={"decision": "approve", "comment": "Ship it"},
+        idempotency_key=first,
+    )["trace_id"] == rows[0]["trace_id"]
+
+
 def test_trace_covers_a_change_request_and_an_approval(engine) -> None:
     ticket_id = _seed("marketing")
     url = _url()
@@ -421,6 +471,19 @@ def test_fact_coverage_on_fixtures(monkeypatch: pytest.MonkeyPatch) -> None:
         "cop_only": "The price is COP 90000 per event.",
         "usd_only": "The price is $80 USD per cover.",
         "open_setup_wording": "Setup will be done within a week.",
+        "live_budget_range": (
+            "The stated budget range is **$60,000–$75,000 USD**, equivalent to "
+            "**COP 240,000,000–300,000,000** as a reference conversion at "
+            "**4,000 COP per USD**; this conversion is not an RFP figure."
+        ),
+        "live_markdown_validity": "The offer is valid for **30 days from issuance**.",
+        "live_validity_heading": (
+            "### Offer validity\nThis offer is valid for **30 days from issuance**."
+        ),
+        "bare_dollar_sign": "The price is $45 per cover.",
+        "live_usd_range_without_second_symbol": (
+            "The handoff lists a budget range of **USD 60,000–75,000**."
+        ),
     }
     coverage = {
         name: extract_section_facts(text, handoff="", fx_rate=None) for name, text in cases.items()
@@ -456,7 +519,46 @@ def test_fact_coverage_on_fixtures(monkeypatch: pytest.MonkeyPatch) -> None:
     absent_setup = next(
         row for row in opened if row["field"] == "setup_lead_time" and row["status"] == "absent"
     )
-    assert "business-day count" in absent_setup["absent_reason"]
+    assert absent_setup["absent_reason"] == "not_stated"
+    budget = coverage["live_budget_range"]
+    for field in ("price_per_cover", "price_per_event"):
+        row = next(
+            item
+            for item in budget
+            if item["field"] == field and item["status"] == "ambiguous" and item["currency"] == "USD"
+        )
+        assert row["absent_reason"] == "conflicting_values"
+        assert row["amount"] is None
+        assert "$60,000" in row["span_text"] and "$75,000" in row["span_text"]
+        assert cases["live_budget_range"][row["span_start"] : row["span_end"]] == row["span_text"]
+    assert all(
+        row["amount"] not in {Decimal("4000"), Decimal("240000000"), Decimal("300000000")}
+        for row in budget
+    )
+    assert _present(budget, "ingredient_cost") is None
+    validity = _present(coverage["live_markdown_validity"], "offer_validity")
+    assert validity["quantity"] == Decimal("30")
+    assert validity["span_text"] == "valid for **30 days"
+    heading = _present(coverage["live_validity_heading"], "offer_validity")
+    assert heading["quantity"] == Decimal("30")
+    assert heading["span_text"] == "valid for **30 days"
+    bare = next(
+        row
+        for row in coverage["bare_dollar_sign"]
+        if row["field"] == "price_per_cover" and row["status"] == "ambiguous"
+    )
+    assert bare["absent_reason"] == "unclear_currency"
+    assert bare["amount"] is None
+    assert bare["currency"] is None
+    assert "$45" in bare["span_text"]
+    usd_range = next(
+        row
+        for row in coverage["live_usd_range_without_second_symbol"]
+        if row["field"] == "price_per_event" and row["status"] == "ambiguous"
+    )
+    assert usd_range["absent_reason"] == "conflicting_values"
+    assert usd_range["amount"] is None
+    assert "60,000" in usd_range["span_text"] and "75,000" in usd_range["span_text"]
     for rows in coverage.values():
         assert {row["extractor"] for row in rows} == {"deterministic"}
 
@@ -495,6 +597,7 @@ def test_migration_preserves_existing_decision_rows() -> None:
     url = _database_url()
     ticket_id = uuid4()
     decision_id = uuid4()
+    fact_id = uuid4()
     eng = create_engine(url)
     with eng.begin() as conn:
         conn.exec_driver_sql("drop schema if exists rfp_intake cascade")
@@ -518,6 +621,19 @@ def test_migration_preserves_existing_decision_rows() -> None:
             """,
             {"decision_id": decision_id, "ticket_id": ticket_id},
         )
+        conn.exec_driver_sql(
+            """
+            insert into rfp_intake.section_facts (
+                fact_id, ticket_id, department_id, draft_sha256, fact_key,
+                field, status, absent_reason, extractor, created_at
+            ) values (
+                %(fact_id)s, %(ticket_id)s, 'marketing', 'abc',
+                'offer_validity:-:absent', 'offer_validity', 'absent',
+                'not_stated', 'deterministic', now()
+            )
+            """,
+            {"fact_id": fact_id, "ticket_id": ticket_id},
+        )
     with eng.begin() as conn:
         _apply(conn, RFP_MIGRATIONS[-1:])
     with eng.connect() as conn:
@@ -535,13 +651,22 @@ def test_migration_preserves_existing_decision_rows() -> None:
         traces = conn.exec_driver_sql(
             "select count(*) from rfp_intake.approval_traces"
         ).scalar()
+        fact = conn.exec_driver_sql(
+            """
+            select status, absent_reason
+            from rfp_intake.section_facts
+            where fact_id = %(fact_id)s
+            """,
+            {"fact_id": fact_id},
+        ).one()
         facts = conn.exec_driver_sql(
             "select count(*) from rfp_intake.section_facts"
         ).scalar()
     assert row == ("approved", "Camila Ospina", "kept", None)
     assert count == 1
     assert traces == 0
-    assert facts == 0
+    assert fact == ("absent", "not_stated")
+    assert facts == 1
     eng.dispose()
 
 

@@ -54,6 +54,7 @@ from data.pipelines.rfp_approval.trace import (
     AGENT_ID,
     append_trace,
     draft_marker,
+    resume_trace_key,
     trace_key,
 )
 from data.pipelines.rfp_intake.constants import DEPARTMENTS, assert_department_id
@@ -193,14 +194,13 @@ def compile_approval_graph(
             finished_at=_now(),
             input_summary={"agent": AGENT_ID, **draft_marker(draft), "change_rounds": rounds},
             output_summary={"decision": decision, "actor": actor, "comment": comment},
-            idempotency_key=trace_key(
+            idempotency_key=resume_trace_key(
                 state["ticket_id"],
                 state["department_id"],
-                "present",
-                "resume",
                 rounds,
                 _draft_hash(draft),
                 decision,
+                comment if isinstance(comment, str) else None,
             ),
         )
         return {
