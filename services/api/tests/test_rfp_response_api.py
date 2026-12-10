@@ -23,11 +23,7 @@ from data.pipelines.rfp_intake.constants import suggested_contact_for  # noqa: E
 from data.pipelines.rfp_intake.db import reset_engine  # noqa: E402
 from data.pipelines.rfp_intake.models import DepartmentSection, RfpMetadata, Ticket  # noqa: E402
 
-_MIGRATIONS = (
-    _ROOT / "services/api/supabase/migrations/20261206194500_create_rfp_intake.sql",
-    _ROOT / "services/api/supabase/migrations/20261206200000_rfp_tickets_pipeline_failure.sql",
-    _ROOT / "services/api/supabase/migrations/20261206210000_rfp_orchestrator_workstreams.sql",
-)
+from data.pipelines.rfp_intake.migrations import RFP_MIGRATIONS as _MIGRATIONS  # noqa: E402
 _SHARED = {"", "brasaland", "postgres", "template0", "template1"}
 
 

@@ -8,9 +8,22 @@ from typing import Any
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.engine import Engine
 
+from data.pipelines.rfp_approval.models import (
+    ApprovalDecision,
+    FinalDocument,
+    ManualAnnualValueRow,
+)
+
 from .models import DepartmentSection, RfpMetadata, Ticket
 
-_MODELS = (Ticket, RfpMetadata, DepartmentSection)
+_MODELS = (
+    Ticket,
+    RfpMetadata,
+    DepartmentSection,
+    ApprovalDecision,
+    FinalDocument,
+    ManualAnnualValueRow,
+)
 
 # SQLAlchemy/SQLModel type names → information_schema.data_type values.
 _TYPE_MAP = {
@@ -23,6 +36,7 @@ _TYPE_MAP = {
     "JSON": {"json", "jsonb"},
     "DATETIME": {"timestamp with time zone", "timestamp without time zone"},
     "TIMESTAMP": {"timestamp with time zone", "timestamp without time zone"},
+    "NUMERIC": {"numeric"},
 }
 
 

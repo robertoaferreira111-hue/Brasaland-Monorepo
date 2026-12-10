@@ -101,6 +101,7 @@ APPROVAL_STATUSES: Final[frozenset[str]] = frozenset(
         "pending",
         "approved",
         "rejected",
+        "changes_requested",
     }
 )
 
@@ -146,6 +147,20 @@ def assert_part2_status(status: str) -> str:
         raise DomainConstraintError(
             f"Part 2 cannot set status {status!r}; "
             f"allowed: {sorted(PART2_STATUSES)}"
+        )
+    return status
+
+
+def assert_part3_status(status: str) -> str:
+    """Validate a status that Part 3 code is allowed to set.
+
+    Does not check the ticket's current status. ``Ticket.set_part3_status``
+    enforces the legal edges.
+    """
+    if status not in PART3_STATUSES:
+        raise DomainConstraintError(
+            f"Part 3 cannot set status {status!r}; "
+            f"allowed: {sorted(PART3_STATUSES)}"
         )
     return status
 

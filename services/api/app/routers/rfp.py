@@ -185,6 +185,8 @@ class TicketDetail(BaseModel):
     drafting_at: datetime | None = None
     under_evaluation_at: datetime | None = None
     needs_human_review_at: datetime | None = None
+    waiting_for_approval_at: datetime | None = None
+    done_at: datetime | None = None
     metadata: RfpMetadataView | None = None
     departments: list[DepartmentSectionView] = Field(default_factory=list)
     assignment_tickets: list[dict[str, Any]] = Field(default_factory=list)
@@ -367,6 +369,8 @@ def _ticket_detail(
         drafting_at=ticket.drafting_at,
         under_evaluation_at=ticket.under_evaluation_at,
         needs_human_review_at=ticket.needs_human_review_at,
+        waiting_for_approval_at=ticket.waiting_for_approval_at,
+        done_at=ticket.done_at,
         metadata=meta_view,
         departments=[
             DepartmentSectionView(

@@ -20,12 +20,21 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 
 from .constants import (
+    DomainConstraintError,
     assert_approval_status,
     assert_department_id,
     assert_part1_status,
     assert_part2_status,
+    assert_part3_status,
     assert_ticket_status,
 )
+
+# Entry to Part 3 is waiting_for_approval from a finished Part 2 status.
+# done is only reached from waiting_for_approval.
+_PART3_FROM = {
+    "waiting_for_approval": frozenset({"under_evaluation", "needs_human_review"}),
+    "done": frozenset({"waiting_for_approval"}),
+}
 
 
 def _utcnow() -> datetime:
@@ -157,6 +166,29 @@ class Ticket(SQLModel, table=True):
             self.under_evaluation_at = when
         elif status == "needs_human_review":
             self.needs_human_review_at = when
+
+    def set_part3_status(self, status: str, *, at: datetime | None = None) -> None:
+        """Transition using Part 3 statuses only.
+
+        ``waiting_for_approval`` is legal from ``under_evaluation`` or
+        ``needs_human_review``. ``done`` is legal only from
+        ``waiting_for_approval``. Stamps the matching ``*_at`` column and
+        leaves earlier timestamps in place.
+        """
+        assert_part3_status(status)
+        allowed = _PART3_FROM[status]
+        if self.status not in allowed:
+            raise DomainConstraintError(
+                f"cannot set status {status!r} from {self.status!r}; "
+                f"allowed from {sorted(allowed)}"
+            )
+        when = at or _utcnow()
+        self.status = status
+        self.updated_at = when
+        if status == "waiting_for_approval":
+            self.waiting_for_approval_at = when
+        elif status == "done":
+            self.done_at = when
 
 
 class RfpMetadata(SQLModel, table=True):
