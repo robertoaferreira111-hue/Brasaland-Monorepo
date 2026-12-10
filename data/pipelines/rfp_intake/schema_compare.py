@@ -8,21 +8,42 @@ from typing import Any
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.engine import Engine
 
+from data.pipelines.rfp_approval.models import (
+    ApprovalDecision,
+    ApprovalTrace,
+    ArbitrationRecord,
+    FinalDocument,
+    ManualAnnualValueRow,
+    SectionFact,
+)
+
 from .models import DepartmentSection, RfpMetadata, Ticket
 
-_MODELS = (Ticket, RfpMetadata, DepartmentSection)
+_MODELS = (
+    Ticket,
+    RfpMetadata,
+    DepartmentSection,
+    ApprovalDecision,
+    ApprovalTrace,
+    FinalDocument,
+    ManualAnnualValueRow,
+    SectionFact,
+    ArbitrationRecord,
+)
 
 # SQLAlchemy/SQLModel type names → information_schema.data_type values.
 _TYPE_MAP = {
     "UUID": {"uuid"},
     "TEXT": {"text"},
     "BOOLEAN": {"boolean"},
+    "INTEGER": {"integer"},
     "FLOAT": {"double precision", "real"},
     "DOUBLE_PRECISION": {"double precision"},
     "JSONB": {"jsonb"},
     "JSON": {"json", "jsonb"},
     "DATETIME": {"timestamp with time zone", "timestamp without time zone"},
     "TIMESTAMP": {"timestamp with time zone", "timestamp without time zone"},
+    "NUMERIC": {"numeric"},
 }
 
 

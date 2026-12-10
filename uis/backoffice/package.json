@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start -p 3001",
     "lint": "eslint",
-    "test:rfp-display": "node --experimental-strip-types --test lib/rfpDisplay.test.ts lib/rfpPolling.test.ts lib/rfpValidate.test.ts"
+    "test:rfp-display": "node --experimental-strip-types --test lib/rfpDisplay.test.ts lib/rfpApprovalDisplay.test.ts lib/rfpPolling.test.ts lib/rfpValidate.test.ts"
   },
   "dependencies": {
     "next": "16.3.8",

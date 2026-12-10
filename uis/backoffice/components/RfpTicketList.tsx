@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import ApiLink from "@/components/ApiLink";
 import RfpStatusBadge from "@/components/RfpStatusBadge";
 import { useRfpListPolling } from "@/hooks/useRfpPolling";
+import { approvalProgressLabel } from "@/lib/rfpApprovalDisplay";
 import {
   displayValue,
   formatTimestamp,
@@ -87,6 +88,7 @@ export default function RfpTicketList({ refreshKey = 0 }: { refreshKey?: number 
           <tr>
             <th scope="col">Ticket</th>
             <th scope="col">Status</th>
+            <th scope="col">Approval</th>
             <th scope="col">Uploaded</th>
             <th scope="col">Client</th>
             <th scope="col">Notes</th>
@@ -109,6 +111,7 @@ export default function RfpTicketList({ refreshKey = 0 }: { refreshKey?: number 
                     stalled={item.stalled}
                   />
                 </td>
+                <td>{approvalProgressLabel(item.approval_progress)}</td>
                 <td>{formatTimestamp(item.created_at)}</td>
                 <td>{displayValue(item.client_name)}</td>
                 <td>

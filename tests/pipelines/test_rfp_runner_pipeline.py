@@ -26,26 +26,7 @@ from data.pipelines.rfp_intake.runner import process_intake, run_intake  # noqa:
 from data.pipelines.rfp_intake.storage import absolute_pdf_path, store_pdf  # noqa: E402
 
 _SEEDS = _ROOT / "rfp-requests" / "brasaland"
-_MIGRATIONS = (
-    _ROOT
-    / "services"
-    / "api"
-    / "supabase"
-    / "migrations"
-    / "20261206194500_create_rfp_intake.sql",
-    _ROOT
-    / "services"
-    / "api"
-    / "supabase"
-    / "migrations"
-    / "20261206200000_rfp_tickets_pipeline_failure.sql",
-    _ROOT
-    / "services"
-    / "api"
-    / "supabase"
-    / "migrations"
-    / "20261206210000_rfp_orchestrator_workstreams.sql",
-)
+from data.pipelines.rfp_intake.migrations import RFP_MIGRATIONS as _MIGRATIONS  # noqa: E402
 _SHARED = {"", "brasaland", "postgres", "template0", "template1"}
 
 

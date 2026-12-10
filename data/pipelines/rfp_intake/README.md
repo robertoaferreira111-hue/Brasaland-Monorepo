@@ -139,6 +139,8 @@ docker exec -i brasaland-dev-postgres psql -U postgres -d brasaland_rfp_part1 \
   < services/api/supabase/migrations/20261206200000_rfp_tickets_pipeline_failure.sql
 docker exec -i brasaland-dev-postgres psql -U postgres -d brasaland_rfp_part1 \
   < services/api/supabase/migrations/20261206210000_rfp_orchestrator_workstreams.sql
+docker exec -i brasaland-dev-postgres psql -U postgres -d brasaland_rfp_part1 \
+  < services/api/supabase/migrations/20261210040000_rfp_approval_foundations.sql
 ```
 
 API (new zsh, do not `source .env`):

@@ -33,11 +33,21 @@ export type RfpDisplayState =
   | "intake_complete"
   | "discarded"
   | "failed"
-  | "stalled";
+  | "stalled"
+  | "drafting"
+  | "under_evaluation"
+  | "needs_human_review"
+  | "waiting_for_approval"
+  | "done";
 
 export function ticketDisplayState(
   ticket: Pick<RfpTicketListItem | RfpTicketDetail, "status" | "pipeline_error" | "stalled">,
 ): RfpDisplayState {
+  if (ticket.status === "done") return "done";
+  if (ticket.status === "waiting_for_approval") return "waiting_for_approval";
+  if (ticket.status === "needs_human_review") return "needs_human_review";
+  if (ticket.status === "under_evaluation") return "under_evaluation";
+  if (ticket.status === "drafting") return "drafting";
   if (ticket.status === "intake_complete") return "intake_complete";
   if (ticket.status === "discarded") return "discarded";
   if (ticket.pipeline_error) return "failed";
@@ -55,6 +65,16 @@ export function displayStateLabel(state: RfpDisplayState): string {
       return "Failed";
     case "stalled":
       return "Stalled";
+    case "drafting":
+      return "Drafting";
+    case "under_evaluation":
+      return "Under evaluation";
+    case "needs_human_review":
+      return "Needs human review";
+    case "waiting_for_approval":
+      return "Waiting for approval";
+    case "done":
+      return "Done";
     default:
       return "Analyzing";
   }
@@ -66,6 +86,7 @@ export function isTerminalTicket(
   return (
     ticket.status === "intake_complete" ||
     ticket.status === "discarded" ||
+    ticket.status === "done" ||
     Boolean(ticket.pipeline_error)
   );
 }
@@ -118,9 +139,28 @@ export function rfpDetailSections(ticket: {
 export function listRowMarkers(item: {
   pipeline_error: string | null;
   stalled: boolean;
+  status?: string;
+  approval_progress?: {
+    reasons?: string[];
+    departments?: Array<{ approval_status: string | null }>;
+    final_document_available?: boolean;
+  } | null;
 }): string[] {
   const markers: string[] = [];
   if (item.pipeline_error) markers.push("Failed");
   if (item.stalled) markers.push("Stalled");
+  const reasons = item.approval_progress?.reasons ?? [];
+  if (reasons.includes("ceo_rejected")) markers.push("CEO rejected");
+  if (reasons.some((reason) => reason.startsWith("section_rejected:"))) {
+    markers.push("Section rejected");
+  }
+  if (item.status === "waiting_for_approval" || item.status === "done") {
+    const departments = item.approval_progress?.departments ?? [];
+    if (departments.length > 0) {
+      const approved = departments.filter((row) => row.approval_status === "approved").length;
+      markers.push(`${approved}/${departments.length} approved`);
+    }
+  }
+  if (item.approval_progress?.final_document_available) markers.push("Document ready");
   return markers;
 }

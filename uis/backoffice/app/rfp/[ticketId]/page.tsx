@@ -19,8 +19,9 @@ export default function RfpTicketPage({
         <header className="page-intro">
           <h1>RFP ticket</h1>
           <p>
-            Intake result for Marketing. Values come only from the API; missing
-            fields show as “not stated”.
+            Intake and approval for this ticket. Values come only from the API;
+            missing fields show as “not stated”. Department owners and the CEO
+            act with an explicitly selected actor.
           </p>
         </header>
         <RfpTicketDetailView ticketId={ticketId} />

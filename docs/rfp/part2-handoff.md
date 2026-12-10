@@ -35,7 +35,10 @@ The router only claims and enqueues. Pipeline logic lives under
 | `under_evaluation` | Evaluation / regeneration in progress; **also** the terminal status when every section passes (no new status) |
 | `needs_human_review` | At least one section hit the iteration cap or an infrastructure error |
 
-Part 3 statuses (`waiting_for_approval`, `done`) stay unsettable.
+Part 3 statuses (`waiting_for_approval`, `done`) are set only by the approval
+package (`data/pipelines/rfp_approval/`). See
+[`../pipelines/rfp_approval/README.md`](../../data/pipelines/rfp_approval/README.md)
+and [`part3-traceability.md`](part3-traceability.md).
 
 ## Loop and config
 

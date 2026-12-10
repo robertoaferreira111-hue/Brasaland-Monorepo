@@ -58,6 +58,7 @@ jobs:
           timeout 480 .venv/bin/pytest \
             tests/test_rfp_intake_api.py \
             tests/test_rfp_response_api.py \
+            tests/test_rfp_approval_api.py \
             -q --tb=short \
             -k "not without_stubbing_run_intake"
 

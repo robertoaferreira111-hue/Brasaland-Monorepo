@@ -2,7 +2,7 @@
 
 Requires ``RFP_INTAKE_TEST_DATABASE_URL`` pointing at an isolated database whose
 name contains ``test`` (never the shared ``brasaland`` database). The suite
-applies ``20261206194500_create_rfp_intake.sql`` itself.
+applies the files in ``data.pipelines.rfp_intake.migrations.RFP_MIGRATIONS``.
 """
 
 from __future__ import annotations
@@ -31,26 +31,7 @@ from data.pipelines.rfp_intake.models import (  # noqa: E402
 )
 from data.pipelines.rfp_intake.schema_compare import compare_schema  # noqa: E402
 
-_MIGRATIONS = (
-    _ROOT
-    / "services"
-    / "api"
-    / "supabase"
-    / "migrations"
-    / "20261206194500_create_rfp_intake.sql",
-    _ROOT
-    / "services"
-    / "api"
-    / "supabase"
-    / "migrations"
-    / "20261206200000_rfp_tickets_pipeline_failure.sql",
-    _ROOT
-    / "services"
-    / "api"
-    / "supabase"
-    / "migrations"
-    / "20261206210000_rfp_orchestrator_workstreams.sql",
-)
+from data.pipelines.rfp_intake.migrations import RFP_MIGRATIONS as _MIGRATIONS  # noqa: E402
 _SHARED = {"", "brasaland", "postgres", "template0", "template1"}
 
 
