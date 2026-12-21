@@ -204,6 +204,16 @@ def get_reset_tokens_table() -> Iterator[Table]:
             db.close()
 
 
+def lookup_user_by_email(email: str) -> dict[str, Any] | None:
+    """Open the staff file, look up one user, and close it before returning."""
+    with _db_lock:
+        db = open_db()
+        try:
+            return find_user(users_table(db), email)
+        finally:
+            db.close()
+
+
 def find_user(table: Table, email: str) -> dict[str, Any] | None:
     rows = table.search(Query().email == email.strip().lower())
     if not rows:

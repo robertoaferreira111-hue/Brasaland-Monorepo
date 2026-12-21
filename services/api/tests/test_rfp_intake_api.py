@@ -200,6 +200,10 @@ def test_list_newest_first_and_bounded(rfp_client):
     assert all(item["status"] == "analyzing" for item in body["items"])
     assert "client_name" in body["items"][0]
     assert body["items"][0]["client_name"] is None
+    assert body["items"][0]["rfp_id"]
+    assert body["items"][0]["location"] is None
+    assert body["items"][0]["service_type"] is None
+    assert body["items"][0]["classifier_is_rfp"] is None
 
 
 def test_list_includes_client_name_from_metadata(rfp_client):
@@ -224,9 +228,50 @@ def test_list_includes_client_name_from_metadata(rfp_client):
             )
         )
         db.commit()
+        rfp_id = str(ticket.rfp_id)
     listed = client.get("/rfp/tickets").json()
     match = next(item for item in listed["items"] if item["ticket_id"] == ticket_id)
     assert match["client_name"] == "Sunset Bay Resorts, LLC"
+    assert match["rfp_id"] == rfp_id
+    assert match["location"] is None
+    assert match["service_type"] is None
+    assert match["classifier_is_rfp"] is None
+
+
+def test_list_includes_sse_recovery_fields(rfp_client):
+    from sqlmodel import Session, select
+
+    from data.pipelines.rfp_intake.db import get_engine
+    from data.pipelines.rfp_intake.models import RfpMetadata, Ticket
+
+    client, _root = rfp_client
+    response = client.post(
+        "/rfp/upload",
+        files={"file": ("fields.pdf", _MIN_PDF, "application/pdf")},
+    )
+    assert response.status_code == 202
+    ticket_id = response.json()["ticket_id"]
+    with Session(get_engine()) as db:
+        ticket = db.exec(select(Ticket).where(Ticket.ticket_id == ticket_id)).one()
+        db.add(
+            RfpMetadata.create(
+                ticket_id=ticket.ticket_id,
+                client_name="Andes Tech Solutions",
+                location="Medellín",
+                service_type="recurring_catering",
+                classifier_is_rfp=True,
+            )
+        )
+        db.commit()
+        rfp_id = str(ticket.rfp_id)
+    listed = client.get("/rfp/tickets").json()
+    match = next(item for item in listed["items"] if item["ticket_id"] == ticket_id)
+    assert match["rfp_id"] == rfp_id
+    assert match["client_name"] == "Andes Tech Solutions"
+    assert match["location"] == "Medellín"
+    assert match["service_type"] == "recurring_catering"
+    assert match["classifier_is_rfp"] is True
+    assert match["status"] == "analyzing"
 
 
 def test_get_missing_ticket_404(rfp_client):
