@@ -1,6 +1,7 @@
 "use client";
 
 import { resolveApiBase } from "./apiBase";
+import { createSingleFlight } from "./singleFlight";
 
 export const ACCESS_KEY = "brasaland.access_token";
 export const REFRESH_KEY = "brasaland.refresh_token";
@@ -42,6 +43,8 @@ export function goAfterLogin() {
   }
 }
 
+const refreshInFlight = createSingleFlight<boolean>();
+
 async function tryRefresh() {
   const refreshToken = localStorage.getItem(REFRESH_KEY);
   if (!refreshToken) return false;
@@ -62,6 +65,11 @@ async function tryRefresh() {
   } catch {
     return false;
   }
+}
+
+/** One refresh at a time, shared by apiFetch and the live RFP stream. */
+export function refreshSessionOnce() {
+  return refreshInFlight(() => tryRefresh());
 }
 
 export async function apiFetch(
@@ -90,7 +98,7 @@ export async function apiFetch(
   const init = { ...options, headers };
   let response = await fetch(url, init);
   if (response.status === 401 && authenticated && options.retryOnUnauthorized !== false) {
-    if (await tryRefresh()) {
+    if (await refreshSessionOnce()) {
       headers.set("Authorization", `Bearer ${localStorage.getItem(ACCESS_KEY)}`);
       response = await fetch(url, { ...init, headers });
     }

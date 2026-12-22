@@ -80,6 +80,11 @@ tr.is-suspended { background:#e7e5e4; color:#44403c; }
 .badge-rfp-waiting { background:#dbeafe; color:#1e3a8a; }
 .badge-rfp-done { background:#dcfce7; color:#166534; }
 .rfp-markers { font-weight:600; color:var(--error); }
+.rfp-live-stack { display:grid; gap:.75rem; margin-bottom:1rem; }
+.rfp-live-notices { display:grid; gap:.75rem; }
+.rfp-live-notice { border:1px solid var(--accent); border-left-width:6px; border-radius:.85rem; background:var(--accent-soft); padding:1rem; display:grid; gap:.75rem; }
+.rfp-live-notice-head { display:flex; justify-content:space-between; align-items:center; gap:.75rem; }
+.rfp-live-notice h2 { margin:0; font-size:1.15rem; color:var(--accent); }
 .rfp-detail { display:grid; gap:1rem; }
 .rfp-meta-grid { display:grid; gap:.85rem 1.25rem; margin:0; }
 .rfp-meta-grid > div { display:grid; gap:.2rem; min-width:0; }

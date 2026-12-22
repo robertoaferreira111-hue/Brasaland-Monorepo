@@ -75,6 +75,10 @@ export type RfpTicketListItem = {
   pipeline_failed_at: string | null;
   stalled: boolean;
   client_name?: string | null;
+  rfp_id?: string;
+  location?: string | null;
+  service_type?: string | null;
+  classifier_is_rfp?: boolean | null;
   part2_progress?: Record<string, unknown> | null;
   approval_progress?: RfpApprovalProgress | null;
 };

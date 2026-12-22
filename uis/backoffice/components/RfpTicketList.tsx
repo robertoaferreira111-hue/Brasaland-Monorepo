@@ -2,8 +2,10 @@
 
 import { useCallback, useEffect, useState } from "react";
 import ApiLink from "@/components/ApiLink";
+import RfpLiveNotices from "@/components/RfpLiveNotices";
 import RfpStatusBadge from "@/components/RfpStatusBadge";
 import { useRfpListPolling } from "@/hooks/useRfpPolling";
+import { useRfpLiveStream } from "@/hooks/useRfpLiveStream";
 import { approvalProgressLabel } from "@/lib/rfpApprovalDisplay";
 import {
   displayValue,
@@ -11,6 +13,7 @@ import {
   listRowMarkers,
   shortTicketId,
 } from "@/lib/rfpDisplay";
+import { mergeServerList } from "@/lib/rfpLive";
 import { listRfpTickets, type RfpTicketListItem } from "@/services/rfp";
 
 export default function RfpTicketList({ refreshKey = 0 }: { refreshKey?: number }) {
@@ -20,25 +23,29 @@ export default function RfpTicketList({ refreshKey = 0 }: { refreshKey?: number 
 
   const load = useCallback(async () => {
     const data = await listRfpTickets(50);
-    setItems(data.items);
+    setItems((current) => mergeServerList(current, data.items));
     setError(null);
   }, []);
 
+  const live = useRfpLiveStream(setItems);
+
   useEffect(() => {
+    if (live.ready) setLoading(false);
+  }, [live.ready]);
+
+  useEffect(() => {
+    if (refreshKey === 0) return;
     let cancelled = false;
     (async () => {
-      setLoading(true);
       try {
         await load();
+        if (!cancelled) setError(null);
       } catch (err) {
         if (!cancelled) {
-          setItems([]);
           setError(
             err instanceof Error ? err.message : "Ticket list could not be loaded.",
           );
         }
-      } finally {
-        if (!cancelled) setLoading(false);
       }
     })();
     return () => {
@@ -48,16 +55,15 @@ export default function RfpTicketList({ refreshKey = 0 }: { refreshKey?: number 
 
   useRfpListPolling(!loading && !error, items, load);
 
+  let body;
   if (loading && items.length === 0) {
-    return (
+    body = (
       <p className="status-line" role="status">
         Loading RFP tickets…
       </p>
     );
-  }
-
-  if (error && items.length === 0) {
-    return (
+  } else if (error && items.length === 0) {
+    body = (
       <div className="message message-error" role="alert">
         <p>{error}</p>
         <p className="recovery-hint">
@@ -65,17 +71,14 @@ export default function RfpTicketList({ refreshKey = 0 }: { refreshKey?: number 
         </p>
       </div>
     );
-  }
-
-  if (items.length === 0) {
-    return (
+  } else if (items.length === 0) {
+    body = (
       <p className="message" role="status">
         No RFP tickets yet. Upload a PDF to start intake.
       </p>
     );
-  }
-
-  return (
+  } else {
+    body = (
     <div className="table-wrap rfp-table-wrap">
       {error && (
         <p className="message message-error" role="alert">
@@ -127,5 +130,17 @@ export default function RfpTicketList({ refreshKey = 0 }: { refreshKey?: number 
         </tbody>
       </table>
     </div>
+    );
+  }
+
+  return (
+    <>
+      <RfpLiveNotices
+        connection={live.connection}
+        notices={live.notices}
+        onDismiss={live.dismiss}
+      />
+      {body}
+    </>
   );
 }
