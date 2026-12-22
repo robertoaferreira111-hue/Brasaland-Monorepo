@@ -26,6 +26,7 @@ from .db import session
 from .metadata import extract_metadata
 from .metrics import compute_readability_scores
 from .models import DepartmentSection, RfpMetadata, Ticket
+from .notifications import event_payload, notify_first_valid_rfp
 from .state import RfpIntakeState
 from .storage import absolute_pdf_path, repo_root
 
@@ -141,10 +142,13 @@ def classifier_node(state: RfpIntakeState) -> dict[str, Any]:
 
     result: ClassifierResult = classify_document(markdown, metadata)
     when = _utcnow()
+    payload = None
+    previously_confirmed = False
     with session() as db:
         meta = db.exec(
             select(RfpMetadata).where(RfpMetadata.ticket_id == ticket_id)
         ).one()
+        previously_confirmed = meta.classifier_is_rfp is True
         meta.classifier_is_rfp = result.is_rfp
         meta.classifier_confidence = result.confidence
         meta.classifier_reason = result.reason
@@ -157,6 +161,16 @@ def classifier_node(state: RfpIntakeState) -> dict[str, Any]:
             ticket.updated_at = when
         db.add(ticket)
         db.commit()
+        db.refresh(ticket)
+        db.refresh(meta)
+        if result.is_rfp and ticket.status == "analyzing":
+            payload = event_payload(ticket, meta)
+    if payload is not None:
+        notify_first_valid_rfp(
+            ticket_id=ticket_id,
+            previously_confirmed=previously_confirmed,
+            payload=payload,
+        )
 
     return {
         "markdown": markdown,

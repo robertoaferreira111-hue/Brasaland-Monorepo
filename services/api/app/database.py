@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
+from contextvars import ContextVar
 from pathlib import Path
-from threading import RLock
+from threading import Lock, get_ident
 from typing import Any
 
 from tinydb import Query, TinyDB
@@ -24,8 +25,66 @@ USERS_TABLE = "users"
 REFRESH_TABLE = "refresh_tokens"
 RESET_TOKENS_TABLE = "password_reset_tokens"
 
+
+# FastAPI may enter nested yield dependencies on different worker threads.
+# Ownership follows the request when this is set, otherwise the thread.
+db_request_id: ContextVar[str | None] = ContextVar("db_request_id", default=None)
+
+
+def _lock_owner_token() -> str:
+    request_id = db_request_id.get()
+    if request_id is not None:
+        return request_id
+    return f"thread:{get_ident()}"
+
+
+class _ReentrantDbLock:
+    """Reentrant TinyDB lock that another thread may release.
+
+    FastAPI runs sync yield dependencies in a thread pool and can enter on one
+    worker and exit on another. threading.RLock refuses that release and stays
+    held, which blocks every later staff or supplier lookup. Login and refresh
+    also enter more than one of those dependencies in one request, sometimes on
+    different workers, so reentry follows the request id rather than the thread.
+    """
+
+    def __init__(self) -> None:
+        self._mutex = Lock()
+        self._gate = Lock()
+        self._owner: str | None = None
+        self._depth = 0
+
+    def acquire(self) -> bool:
+        owner = _lock_owner_token()
+        with self._gate:
+            if self._owner == owner:
+                self._depth += 1
+                return True
+        self._mutex.acquire()
+        with self._gate:
+            self._owner = owner
+            self._depth = 1
+        return True
+
+    def release(self) -> None:
+        with self._gate:
+            if self._depth == 0:
+                raise RuntimeError("release unlocked lock")
+            self._depth -= 1
+            if self._depth == 0:
+                self._owner = None
+                self._mutex.release()
+
+    def __enter__(self) -> _ReentrantDbLock:
+        self.acquire()
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.release()
+
+
 # TinyDB's JSON storage is not safe for concurrent writers in one process.
-_db_lock = RLock()
+_db_lock = _ReentrantDbLock()
 
 
 def open_db(path: Path | None = None) -> TinyDB:
@@ -200,6 +259,16 @@ def get_reset_tokens_table() -> Iterator[Table]:
         db = open_db()
         try:
             yield reset_tokens_table(db)
+        finally:
+            db.close()
+
+
+def lookup_user_by_email(email: str) -> dict[str, Any] | None:
+    """Open the staff file, look up one user, and close it before returning."""
+    with _db_lock:
+        db = open_db()
+        try:
+            return find_user(users_table(db), email)
         finally:
             db.close()
 

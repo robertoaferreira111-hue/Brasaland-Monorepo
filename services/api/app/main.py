@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import logging
 import os
 import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
+from uuid import uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
@@ -16,8 +20,9 @@ from fastapi.responses import JSONResponse
 from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.database import db_request_id
 from app.errors import STORAGE_UNAVAILABLE, StorageError, UNEXPECTED_ERROR
-from app.routers import agent, auth, incidents, knowledge, profiles, rfp, tasks, users
+from app.routers import agent, auth, events, incidents, knowledge, profiles, rfp, tasks, users
 from app.routers.suppliers import router as suppliers_router
 from app.routers.telemetry import router as telemetry_ingest_router
 from app.telemetry import (
@@ -64,8 +69,47 @@ if not logging.getLogger().handlers:
         format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
     )
 
-app = FastAPI(title="Brasaland Supplier Directory", version="0.1.0")
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Bind the in-process bus for the life of this process."""
+    from app.events.bus import bus
+    from data.pipelines.rfp_intake.notifications import register_publisher
+
+    bus.bind_loop(asyncio.get_running_loop())
+    register_publisher(bus.publish)
+    try:
+        yield
+    finally:
+        register_publisher(None)
+        bus.close()
+
+
+app = FastAPI(title="Brasaland Supplier Directory", version="0.1.0", lifespan=_lifespan)
+
+
+class BindDbRequestMiddleware:
+    """Give each request one TinyDB lock owner, including thread-pool workers.
+
+    Starlette's BaseHTTPMiddleware can drop context and stall streaming
+    responses, so this wraps the ASGI app directly.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        token = db_request_id.set(uuid4().hex)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            db_request_id.reset(token)
+
+
+app.add_middleware(BindDbRequestMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -91,6 +135,7 @@ app.include_router(knowledge.router)
 app.include_router(agent.router)
 app.include_router(incidents.router)
 app.include_router(rfp.router)
+app.include_router(events.router)
 
 
 @app.get("/health")

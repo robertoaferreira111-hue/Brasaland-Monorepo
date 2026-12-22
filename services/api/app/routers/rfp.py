@@ -237,6 +237,10 @@ class TicketListItem(BaseModel):
     pipeline_failed_at: datetime | None = None
     stalled: bool = False
     client_name: str | None = None
+    rfp_id: UUID
+    location: str | None = None
+    service_type: str | None = None
+    classifier_is_rfp: bool | None = None
     part2_progress: dict[str, Any] | None = None
     approval_progress: dict[str, Any] | None = None
 
@@ -549,7 +553,7 @@ def list_tickets(
         rows = list(db.exec(statement).all())
     except Exception as exc:  # noqa: BLE001
         raise _storage_unavailable(exc) from exc
-    client_by_ticket: dict[UUID, str | None] = {}
+    meta_by_ticket: dict[UUID, RfpMetadata] = {}
     if rows:
         ticket_ids = [row.ticket_id for row in rows]
         meta_rows = list(
@@ -557,9 +561,7 @@ def list_tickets(
                 select(RfpMetadata).where(col(RfpMetadata.ticket_id).in_(ticket_ids))
             ).all()
         )
-        client_by_ticket = {
-            meta.ticket_id: meta.client_name for meta in meta_rows
-        }
+        meta_by_ticket = {meta.ticket_id: meta for meta in meta_rows}
     section_by_ticket: dict[UUID, list[DepartmentSection]] = {row.ticket_id: [] for row in rows}
     if rows:
         section_rows = list(
@@ -583,7 +585,15 @@ def list_tickets(
                 pipeline_error=row.pipeline_error,
                 pipeline_failed_at=row.pipeline_failed_at,
                 stalled=_is_stalled(row),
-                client_name=client_by_ticket.get(row.ticket_id),
+                client_name=(
+                    None
+                    if (meta := meta_by_ticket.get(row.ticket_id)) is None
+                    else meta.client_name
+                ),
+                rfp_id=row.rfp_id,
+                location=None if meta is None else meta.location,
+                service_type=None if meta is None else meta.service_type,
+                classifier_is_rfp=None if meta is None else meta.classifier_is_rfp,
                 part2_progress=part2_progress(
                     row,
                     section_by_ticket.get(row.ticket_id, []),
