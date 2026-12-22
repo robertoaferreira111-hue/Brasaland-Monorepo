@@ -112,7 +112,11 @@ class _EventStream(StreamingResponse):
 async def event_stream(
     authorization: Annotated[str | None, Header()] = None,
 ) -> StreamingResponse:
-    _email, exp = authenticate_access_header(authorization)
+    # lookup_user_by_email waits on the TinyDB lock. Keep that wait off the
+    # event loop so a held lock cannot stop /health and other requests.
+    _email, exp = await anyio.to_thread.run_sync(
+        authenticate_access_header, authorization
+    )
     return _EventStream(
         _frames(exp),
         media_type="text/event-stream",

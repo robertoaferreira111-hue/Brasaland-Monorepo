@@ -115,10 +115,8 @@ def _client(port: int) -> httpx.Client:
 def _staff_token(email: str = _EMAIL) -> str:
     """Insert the staff row on this thread and sign a token locally.
 
-    Register and login take the TinyDB lock inside FastAPI yield dependencies.
-    Uvicorn may enter and exit those dependencies on different worker threads,
-    which leaves the lock held and blocks every later request. The stream
-    lookup opens and closes the file on one thread, so the tests use that path.
+    Stream tests do not need the register or login routes. The staff row is
+    written here so each case starts from a known account.
     """
     from app.database import create_user, open_db, users_table
     from app.models import RegisterUser

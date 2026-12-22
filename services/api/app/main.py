@@ -10,6 +10,7 @@ import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from uuid import uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
@@ -19,6 +20,7 @@ from fastapi.responses import JSONResponse
 from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.database import db_request_id
 from app.errors import STORAGE_UNAVAILABLE, StorageError, UNEXPECTED_ERROR
 from app.routers import agent, auth, events, incidents, knowledge, profiles, rfp, tasks, users
 from app.routers.suppliers import router as suppliers_router
@@ -85,6 +87,29 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="Brasaland Supplier Directory", version="0.1.0", lifespan=_lifespan)
 
+
+class BindDbRequestMiddleware:
+    """Give each request one TinyDB lock owner, including thread-pool workers.
+
+    Starlette's BaseHTTPMiddleware can drop context and stall streaming
+    responses, so this wraps the ASGI app directly.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        token = db_request_id.set(uuid4().hex)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            db_request_id.reset(token)
+
+
+app.add_middleware(BindDbRequestMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
