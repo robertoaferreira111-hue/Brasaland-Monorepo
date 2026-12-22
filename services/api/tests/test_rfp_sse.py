@@ -179,6 +179,33 @@ def _next_frame(frames: Queue[str | None], timeout: float = 2) -> str:
     return item
 
 
+def _disconnect_stream(response: httpx.Response) -> None:
+    """Drop the TCP connection while another thread is blocked reading it.
+
+    On Linux, Response.close() leaves a concurrent iter_text() blocked, the
+    server still sees an open socket, and the subscriber remains until the
+    client read timeout or the next keepalive. shutdown() delivers the
+    disconnect immediately.
+    """
+    stream = response.extensions.get("network_stream")
+    sock = None if stream is None else stream.get_extra_info("socket")
+    if sock is not None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+    response.close()
+
+
+def _wait_for_subscribers(expected: int, timeout: float = 2.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if bus.subscriber_count() == expected:
+            return
+        time.sleep(0.01)
+    assert bus.subscriber_count() == expected
+
+
 def test_stream_rejects_missing_non_bearer_and_expired_tokens(server: int) -> None:
     with _client(server) as client:
         missing = client.get("/events/stream")
@@ -257,13 +284,9 @@ def test_one_event_reaches_each_subscriber_and_disconnect_cleans_up(server: int)
                 assert time.monotonic() - started < 0.5
                 left = _parse_data(_next_frame(first_frames))
                 right = _parse_data(_next_frame(second_frames))
-                second.close()
+                _disconnect_stream(second)
                 second_thread.join(timeout=2)
-                for _ in range(20):
-                    if bus.subscriber_count() == 1:
-                        break
-                    time.sleep(0.05)
-                assert bus.subscriber_count() == 1
+                _wait_for_subscribers(1)
                 thread = threading.Thread(target=fire)
                 thread.start()
                 thread.join(timeout=1)
@@ -279,13 +302,9 @@ def test_one_event_reaches_each_subscriber_and_disconnect_cleans_up(server: int)
                     filler.join(timeout=1)
                     assert not filler.is_alive()
                 assert time.monotonic() - started < 1
-                first.close()
+                _disconnect_stream(first)
                 first_thread.join(timeout=2)
-        for _ in range(40):
-            if bus.subscriber_count() == 0:
-                break
-            time.sleep(0.05)
-        assert bus.subscriber_count() == 0
+        _wait_for_subscribers(0)
         assert left == right == _payload()
         assert list(left) == _KEYS
         assert left["status"] == "analyzing"
