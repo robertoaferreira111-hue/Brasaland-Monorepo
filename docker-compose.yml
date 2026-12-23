@@ -6,8 +6,9 @@ services:
       context: .
       dockerfile: services/api/Dockerfile
       target: development
+    working_dir: /opt/brasaland/services/api
     command:
-      - /app/.venv/bin/uvicorn
+      - uvicorn
       - app.main:app
       - --host
       - 0.0.0.0
@@ -18,21 +19,41 @@ services:
       - .env
     environment:
       BRASALAND_ROOT: /opt/brasaland
+      PYTHONPATH: /opt/brasaland/services/api
       # Overrides the host URL in .env when the API runs inside Compose.
       QDRANT_URL: http://qdrant:6333
+      # Overrides the host URL in .env when the API runs inside Compose.
+      REDIS_URL: redis://redis:6379/0
     ports:
       - "${API_PORT:-8000}:8000"
     volumes:
-      - ./services/api:/app
-      - api-venv:/app/.venv
-      - ./services/reporting:/opt/brasaland/services/reporting
-      - ./services/telemetry:/opt/brasaland/services/telemetry
-      - ./services/agent:/opt/brasaland/services/agent
-      - ./data/pipelines:/opt/brasaland/data/pipelines
-      - ./data/process:/opt/brasaland/data/process
-      - ./data/raw:/opt/brasaland/data/raw
+      # Long syntax keeps host paths that contain ":" from being parsed as a mode.
+      - type: bind
+        source: ./services/api/app
+        target: /opt/brasaland/services/api/app
+      - type: bind
+        source: ./services/reporting
+        target: /opt/brasaland/services/reporting
+      - type: bind
+        source: ./services/telemetry
+        target: /opt/brasaland/services/telemetry
+      - type: bind
+        source: ./services/agent
+        target: /opt/brasaland/services/agent
+      - type: bind
+        source: ./data/pipelines
+        target: /opt/brasaland/data/pipelines
+      - type: bind
+        source: ./data/process
+        target: /opt/brasaland/data/process
+      - type: bind
+        source: ./data/raw
+        target: /opt/brasaland/data/raw
     depends_on:
-      - qdrant
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
     networks:
       - brasaland-net
     restart: unless-stopped
@@ -48,7 +69,9 @@ services:
     ports:
       - "${WEBSITE_PORT:-3000}:3000"
     volumes:
-      - ./uis/website:/app
+      - type: bind
+        source: ./uis/website
+        target: /app
       - website-node-modules:/app/node_modules
       - website-next:/app/.next
     depends_on:
@@ -68,7 +91,9 @@ services:
     ports:
       - "${BACKOFFICE_PORT:-3001}:3001"
     volumes:
-      - ./uis/backoffice:/app
+      - type: bind
+        source: ./uis/backoffice
+        target: /app
       - backoffice-node-modules:/app/node_modules
       - backoffice-next:/app/.next
     depends_on:
@@ -88,7 +113,9 @@ services:
     ports:
       - "${TALENT_PORT:-3002}:3002"
     volumes:
-      - ./uis/talent-pipeline-tracker:/app
+      - type: bind
+        source: ./uis/talent-pipeline-tracker
+        target: /app
       - talent-node-modules:/app/node_modules
       - talent-next:/app/.next
     depends_on:
@@ -137,7 +164,6 @@ services:
     restart: unless-stopped
 
 volumes:
-  api-venv:
   website-node-modules:
   website-next:
   backoffice-node-modules:
