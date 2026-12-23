@@ -11,6 +11,7 @@ import data.pipelines.rag as rag
 from app.chat.bus import bus
 from app.chat.holdback import GuardBlocked, Holdback
 from app.chat.store import store
+from app.chat.visible import readable_chat_answer
 
 logger = logging.getLogger("brasaland.chat")
 
@@ -238,14 +239,17 @@ def _run_turn(session_id: str, question: str, epoch: int) -> None:
                 raise rag.GenerationCancelled("Generation cancelled")
             mode, data = item if isinstance(item, tuple) else ("custom", item)
             if mode == "custom" and isinstance(data, dict) and data.get("kind") == "delta":
-                released = holdback.push(str(data.get("text") or ""))
+                piece = str(data.get("text") or "")
+                if "memory_action" in piece or '"proposal"' in piece:
+                    continue
+                released = holdback.push(piece)
                 if released:
                     sequence += 1
                     _publish_token(session_id, message_id, released, sequence, epoch)
             elif mode == "values" and isinstance(data, dict):
                 answer = data.get("final_answer") or data.get("answer")
                 if isinstance(answer, str) and answer.strip():
-                    final_answer = answer
+                    final_answer = readable_chat_answer(answer)
                 err = data.get("error")
                 if isinstance(err, str) and err.strip():
                     graph_error = err
@@ -254,10 +258,12 @@ def _run_turn(session_id: str, question: str, epoch: int) -> None:
         if graph_error and not (isinstance(final_answer, str) and final_answer.strip()):
             raise RuntimeError("generation failed")
         leftover = holdback.finish()
-        if leftover:
+        if leftover and "memory_action" not in leftover and '"proposal"' not in leftover:
             sequence += 1
             _publish_token(session_id, message_id, leftover, sequence, epoch)
         stored = holdback.released
+        if final_answer:
+            final_answer = readable_chat_answer(final_answer)
         if final_answer and final_answer != stored:
             from services.agent.harness.output_guards import review_output
 

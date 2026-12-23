@@ -82,6 +82,18 @@ def test_create_session_requires_jwt_and_returns_briefing_fields(client: TestCli
     assert body["created_at"]
 
 
+def test_location_list_requires_jwt_and_returns_canonical_names(client: TestClient) -> None:
+    missing = client.get("/chat/locations")
+    assert missing.status_code == 401
+    token = _register_and_login(client, OWNER)
+    response = client.get("/chat/locations", headers=_auth(token))
+    assert response.status_code == 200
+    body = response.json()
+    assert body["locations"][0] == "Brasaland El Poblado"
+    assert "Brasaland International Drive" in body["locations"]
+    assert len(body["locations"]) == 14
+
+
 def test_unknown_location_is_rejected(client: TestClient) -> None:
     token = _register_and_login(client, OWNER)
     response = client.post(

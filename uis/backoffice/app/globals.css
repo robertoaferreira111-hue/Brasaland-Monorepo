@@ -116,6 +116,16 @@ tr.is-suspended { background:#e7e5e4; color:#44403c; }
 .rfp-internal-review { border-color:#92400e; background:#fffbeb; }
 .rfp-final-actions { display:flex; flex-wrap:wrap; gap:.5rem; margin-bottom:.75rem; }
 .rfp-start-approval { display:grid; gap:.75rem; justify-items:start; }
+.chat-panel { display:grid; gap:1rem; }
+.chat-toolbar { display:flex; justify-content:space-between; align-items:center; gap:.75rem; }
+.chat-toolbar h2 { margin:0; }
+.chat-log { list-style:none; margin:0; padding:0; display:grid; gap:.75rem; max-height:28rem; overflow:auto; }
+.chat-bubble { border:1px solid var(--line); border-radius:.85rem; padding:.75rem .9rem; background:var(--bg); }
+.chat-assistant { background:var(--white); }
+.chat-bubble.is-interrupted { border-color:#92400e; background:#fffbeb; }
+.chat-meta { margin:0 0 .35rem; color:var(--muted); font-size:.85rem; font-weight:600; }
+.chat-text { margin:0; white-space:pre-wrap; }
+.chat-form { margin-top:.25rem; }
 @media (min-width:900px) {
   .rfp-arbitration-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
 }

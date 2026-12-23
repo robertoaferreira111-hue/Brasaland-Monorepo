@@ -159,6 +159,55 @@ def test_final_suffix_is_streamed_before_completion(
     assert events[-1]["event"] == "generation_completed"
 
 
+def test_list_answer_is_readable_text_without_evaluation_fields(
+    client: TestClient, live_turn: pytest.MonkeyPatch
+) -> None:
+    def fake_stream(*_args: object, **_kwargs: object) -> Iterator[str]:
+        yield (
+            '{"answer":["expiration","kitchen error","unexplained shrinkage"],'
+            '"memory_action":"none","proposal":null}'
+        )
+
+    live_turn.setattr("services.agent.nodes.rag.stream_answer", fake_stream)
+    token = _login(client)
+    session_id = _session(client, token)
+    with client.websocket_connect(f"/chat/ws/{session_id}?token={token}") as socket:
+        socket.receive_json()
+        socket.send_json(
+            {
+                "event": "user_message",
+                "data": {"session_id": session_id, "text": "How many points for Gold?"},
+            }
+        )
+        events = _collect_until(socket, "generation_completed", limit=40)
+    streamed = "".join(
+        item["data"]["token"] for item in events if item.get("event") == "token_chunk"
+    )
+    stored = store.get(session_id)
+    assert stored is not None
+    assert streamed == stored.messages[-1].content
+    assert "expiration" in streamed
+    assert "kitchen error" in streamed
+    assert "unexplained shrinkage" in streamed
+    assert "memory_action" not in streamed
+    assert "proposal" not in streamed
+    assert not streamed.strip().startswith("{")
+
+
+def test_readable_chat_answer_hides_evaluation_fields() -> None:
+    from app.chat.visible import readable_chat_answer
+
+    raw = (
+        '{"answer":["expiration","kitchen error"],'
+        '"memory_action":"propose","proposal":{"fact_text":"secret"}}'
+    )
+    text = readable_chat_answer(raw)
+    assert text == "expiration\nkitchen error"
+    assert "memory_action" not in text
+    assert "secret" not in text
+    assert readable_chat_answer("Gold starts at 50 points.") == "Gold starts at 50 points."
+
+
 def test_guard_holds_a_violation_split_across_segments() -> None:
     holdback = Holdback()
     assert holdback.push("The ") == "The "

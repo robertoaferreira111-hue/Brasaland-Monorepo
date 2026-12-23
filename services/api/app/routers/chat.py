@@ -20,7 +20,7 @@ from app.chat.auth import (
     token_from_auth_frame,
 )
 from app.chat.bus import bus
-from app.chat.locations import require_location_id
+from app.chat.locations import CANONICAL_LOCATION_IDS, require_location_id
 from app.chat.store import store
 from app.chat.turn import generation_running, remember_user_text, request_interrupt, start_turn
 from app.deps import current_user_email
@@ -56,6 +56,14 @@ def _error_event(session_id: str, code: str, message: str) -> dict[str, Any]:
         "event": "error",
         "data": {"session_id": session_id, "code": code, "message": message},
     }
+
+
+@router.get("/chat/locations")
+def list_chat_locations(
+    email: Annotated[str, Depends(current_user_email)],
+) -> dict[str, list[str]]:
+    del email
+    return {"locations": list(CANONICAL_LOCATION_IDS)}
 
 
 @router.post("/chat/sessions", response_model=ChatSessionResponse)

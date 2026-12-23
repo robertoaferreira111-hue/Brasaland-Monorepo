@@ -689,3 +689,110 @@ parser rule was left unchanged.
 - Whether a later live model reply will answer a loyalty correction
   with the tier range or a manual redirect varies by run. Both observed
   replies named Silver.
+
+## Phase 4 — manager chat UI
+
+Date: 2026-12-22. HEAD before this phase: `cc9e1b5`. After fetch,
+`origin/main` remained `11edd09`. Credentials came only from this
+checkout’s git-ignored `.env`. Values were not copied or edited here.
+
+### Starting conditions
+
+| Check | Result |
+| --- | --- |
+| Branch `feature/websocket-chat` contains `cc9e1b5` and `origin/main` | Pass |
+
+### Part A — readable chat answers
+
+`parse_model_output` and memory writes are unchanged. When the
+evaluation `answer` is not a string, that parser still keeps the raw
+body. The chat layer now converts the finished reply with
+`readable_chat_answer` before holdback suffix publish and
+`review_output`. Evaluation objects without an `answer` become empty
+text. `memory_action` and `proposal` fields are not forwarded.
+Custom stream deltas that still contain those fields are skipped.
+
+A stubbed stream whose body was
+`{"answer":["expiration","kitchen error","unexplained shrinkage"],"memory_action":"none","proposal":null}`
+published readable lines, stored the same text, and did not include
+`memory_action` or a leading `{`.
+
+### Server contract used by the UI
+
+- `GET /chat/locations` requires a staff JWT and returns the 14
+  canonical restaurant names, starting with `Brasaland El Poblado`.
+- `POST /chat/sessions` still creates the session.
+- The socket URL is `/chat/ws/{session_id}` with no query token. The
+  first client frame is `{"token": "<access>"}`.
+- Live events remain `session_snapshot`, `user_message`,
+  `interrupt_requested`, `token_chunk`, `generation_interrupted`,
+  `generation_completed`, and `error`.
+- Close codes remain 4401, 4403, 4404, and 1013.
+
+The UI follows that contract. User bubbles are added only from
+`user_message` or `interrupt_requested`, so a second tab does not
+invent a second copy. `session_snapshot` replaces local messages.
+Input stays disabled until that snapshot arrives.
+
+### Live browser run
+
+Host: backoffice `http://localhost:3001`, API `http://127.0.0.1:8000`.
+Demo staff sign-in succeeded. Opening `/chat` on `127.0.0.1` left the
+login form unhydrated because Next.js blocked that host’s dev
+resources; `localhost` hydrated and was used for the rest of the run.
+
+Observed:
+
+- Location list loaded from the server. Start chat opened a session.
+- Enter sent `How many points does Gold need?`. The agent redirected
+  that loyalty question. A later waste-category question grew in the
+  assistant bubble across MutationObserver samples while the status
+  read `The agent is writing a reply.` Completion kept the streamed
+  text.
+- Interrupt before the first token: after `Describe the opening
+  checklist for this restaurant in detail.`, a correction was sent
+  while the status was writing and no `Writing` bubble existed. The
+  empty assistant bubble stayed marked Interrupted. The correction and
+  the new reply appeared as later messages. Each user line appeared
+  once.
+- Reload returned to the same stored session and the same transcript.
+- A second tab restored the same session. A message sent in the first
+  tab appeared once in both tabs.
+- Closing the live socket showed `Reconnecting to the chat.` and
+  disabled input. About one second later the page reconnected to
+  `ws://127.0.0.1:8000/chat/ws/{session_id}` with no query token. The
+  first outbound frame was a JSON object with a `token` key. The
+  transcript stayed at eight bubbles.
+
+Not observed in this run: 4401 / 4403 / 4404 / 1013 close handling,
+`generation_failed`, `output_blocked`, `generation_in_progress` draft
+restore, and an API process stop. Those close-code and error paths are
+covered by the protocol unit tests. Stopping uvicorn would also drop
+the in-memory session.
+
+### Phase 4 verification
+
+| Suite | Result |
+| --- | --- |
+| `tests/chat/test_websocket_chat.py`, `tests/chat/test_agent_stream.py`, `tests/chat/test_interrupt.py` | 40 passed in 40.27s. Phase 3 chat was 37 passed. |
+| `uis/backoffice` `npm run test:chat` | 10 passed |
+| `uis/backoffice` `tsc --noEmit` and `next build` via local binaries | Pass. `/chat` is in the production route list. |
+| `tests/pipelines/test_guardrails_injection.py` | 29 passed |
+| `tests/pipelines/test_agent_memory*.py` | 71 passed |
+| Agent routing / evals / MCP / external-tool evals | 33 passed |
+| Full `services/api` pytest, `RFP_INTAKE_TEST_DATABASE_URL` unset | 182 passed, 29 skipped in 147.30s. Phase 3 was 182 passed, 29 skipped. |
+| Isolated staff-lock | 1 passed in 65.51s. Phase 3 was 1 passed in 19.17s. |
+| `tests/pipelines/test_rfp_*.py` | 207 passed in 808.17s. Phase 3 was 207 passed. |
+| `uis/backoffice` `npm run test:rfp-display` | 46 passed |
+
+`npx tsc` and `npm run build` fail on this checkout because the path
+contains `:`. The local `node_modules/.bin` tools were used instead.
+
+### Phase 4 UNKNOWN
+
+- Hosted WebSocket proxy behavior remains UNKNOWN.
+- Live 4401, 4403, 4404, and 1013 browser redirects were not exercised.
+- Live `generation_failed`, `output_blocked`, and
+  `generation_in_progress` UI paths were not exercised.
+- Whether a later live loyalty question will stream tier details or
+  the observed personal-use redirect remains UNKNOWN.
