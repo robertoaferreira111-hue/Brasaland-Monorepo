@@ -28,6 +28,7 @@ def auth_db_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.fixture(autouse=True)
 def isolate_chat(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("app.telemetry.persist_telemetry_event", lambda **kwargs: None)
+    monkeypatch.setattr("app.routers.chat.start_turn", lambda session_id, question: None)
     from app.chat.bus import bus
     from app.chat.store import store
 

@@ -454,3 +454,98 @@ contains `:`.
   process stdout captured for that run was empty, so whether the access
   log contained the raw token is UNKNOWN. Redaction is covered by the
   unit test on the log filter.
+
+## Phase 2 — agent token streaming
+
+Date: 2026-12-22. HEAD before this phase: `2fca57a`. After fetch,
+`origin/main` remained `11edd09`. Credentials came only from this
+checkout’s git-ignored `.env`. Values were not copied or edited here.
+
+### Starting conditions
+
+| Check | Result |
+| --- | --- |
+| Branch `feature/websocket-chat` contains `2fca57a` and `origin/main` | Pass |
+| Embedding call to host `llm.4geeks.ai`, model `downtown-miami/openrouter/perplexity/pplx-embed-v1-0.6b` | HTTP 200, dimension 1024 |
+| Generation call to host `llm.4geeks.ai`, model `downtown-miami/openrouter/openai/gpt-6-luna` | HTTP 200 |
+| Generation stream probe, same host and model, `"stream": true` | HTTP 200, `Content-Type: text/event-stream`, body contained `data:` frames. The provider supports streaming. |
+| Retrieval against `brasaland_knowledge` on `127.0.0.1:6333` | Collection present, 18 points, dimension 1024. Query returned 3 hits; first document `loyalty-program`, section `Program tiers`. Nothing was re-embedded. |
+
+### Behavior delivered
+
+- `open_complete_stream`, `stream_answer`, and `stream_turn` sit beside
+  `_complete` in `data/pipelines/rag.py`. `_complete`, `generate_answer`,
+  `complete_turn`, `query`, `POST /agent/query`, and `POST /knowledge/query`
+  stay on the non-streaming path.
+- Chat invokes `agent_graph.stream` with `stream_mode=["custom","values"]`
+  and `configurable.chat_stream=True`. `custom` is the mode that can carry
+  provider deltas while a node is still running. `messages` would need a
+  LangChain chat model. `values` and `updates` emit only after a node
+  finishes. `values` is also consumed so the final reviewed answer is
+  available.
+- The knowledge path streams in `query_node`. The casual path streams in
+  `answer_casual`. Both run only when the chat flag is set.
+- Refusals, tool answers, and fallbacks that produce no model deltas are
+  released as `token_chunk` plus `generation_completed` after the same
+  holdback and final `review_output`.
+- `StreamHandle.cancel()` shuts down and closes the provider socket,
+  including while `readline` is blocked. Chat binds that handle to the
+  session so `cancel_generation` can close it from another thread.
+  Phase 3 owns interrupt UX.
+- One generation runs per session. A second `user_message` gets
+  `error` `generation_in_progress` and is not stored.
+- The turn runs on a worker thread. Subscribers share that one run.
+- `review_output` is unchanged. Holdback keeps a suffix that could still
+  complete a leak phrase, sensitive keyword, ingredient or unit, email,
+  `customer_id:` line, or recipe quantity window. A blocked reply emits
+  `error` `output_blocked` with the refusal and stores that refusal.
+- Evaluation JSON is not sent as `token_chunk`. `AnswerExtractor` yields
+  only the decoded `answer` string, including escapes split across
+  chunks. After the full body, `parse_model_output` and the existing
+  memory turn still run.
+- The stored assistant message is set to the reviewed final answer. If
+  memory confirmation text is appended after streaming, the stored
+  message can be longer than the tokens already sent. The casual path
+  can also append the existing redirect after the streamed model text.
+  Those differences are stored; extra tokens for the suffix are not
+  replayed.
+- If the evaluation body is not JSON, the extractor treats it as plain
+  answer text, matching `parse_model_output`.
+- Provider failure publishes `error` `generation_failed` with
+  `The reply could not be generated.` and leaves the session usable.
+
+### Holdback rules
+
+Release stops before a trailing prefix of a leak phrase, payroll or
+contract keyword, recipe word, email local-part or domain, unfinished
+`customer_id:` line, or a quantity whose 48-character recipe window is
+still open. The final full `review_output` still runs.
+
+### Live run
+
+Question used no confidential content: Gold-tier points. First host
+`127.0.0.1:8012`: 21 `token_chunk` events, time to first chunk 4.77s,
+total 4.92s, ended with `generation_completed`. After the session-bound
+cancel handle was wired, host `127.0.0.1:8013` produced 8 `token_chunk`
+events, time to first chunk 3.449s, last chunk 3.482s, ended with
+`generation_completed`. Answer text was not recorded here.
+
+### Phase 2 verification
+
+| Suite | Result |
+| --- | --- |
+| `tests/chat/test_websocket_chat.py` and `tests/chat/test_agent_stream.py` | 20 passed in 32.25s |
+| `tests/pipelines/test_guardrails_injection.py` | 29 passed |
+| `tests/pipelines/test_agent_memory*.py` | 71 passed |
+| Agent routing / evals / MCP / external-tool evals | 33 passed. Phase 1 was 32 passed, 1 skipped. The live grounded eval ran because credentials are now present. |
+| Full `services/api` pytest, `RFP_INTAKE_TEST_DATABASE_URL` unset | 182 passed, 29 skipped in 51.00s. Phase 1 comparison was 182 passed, 29 skipped. |
+| Isolated staff-lock | 1 passed in 40.62s |
+| `tests/pipelines/test_rfp_*.py` | 207 passed in 642.78s. Phase 1 was 207 passed. |
+| `uis/backoffice` `npm run test:rfp-display` | 46 passed. Phase 1 was 46 passed. |
+
+### Phase 2 UNKNOWN
+
+- Live uvicorn access-log lines for `?token=` were not captured; process
+  log files stayed empty. The log filter unit check still redacts the
+  query value.
+- Hosted WebSocket proxy behavior remains UNKNOWN.

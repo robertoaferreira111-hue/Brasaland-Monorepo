@@ -28,11 +28,28 @@ def answer_casual(question: str) -> tuple[str, bool, str | None, str | None]:
 
     A generation failure still redirects. It does not raise to the graph.
     """
+    prompt = (
+        f"{question}\n\nAnswer in one or two sentences, then redirect to Brasaland location operations."
+    )
     try:
-        raw = rag.complete_turn(
-            f"{question}\n\nAnswer in one or two sentences, then redirect to Brasaland location operations.",
-            system=MANAGER_SYSTEM,
+        from services.agent.chat_stream import (
+            chat_stream_enabled,
+            current_stream_handle,
+            emit_delta,
         )
+
+        if chat_stream_enabled():
+            parts: list[str] = []
+            for delta in rag.stream_turn(
+                prompt, system=MANAGER_SYSTEM, handle=current_stream_handle()
+            ):
+                parts.append(delta)
+                emit_delta(delta)
+            raw = "".join(parts).strip()
+            if not raw:
+                raise rag.AnswerError("Generation model returned an empty answer")
+        else:
+            raw = rag.complete_turn(prompt, system=MANAGER_SYSTEM)
     except Exception:
         raw = _offline_brief(question)
     text = ensure_redirect(raw)

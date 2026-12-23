@@ -148,6 +148,28 @@ class ChatStore:
             session.last_seq += 1
             return deepcopy(message), session.last_seq
 
+    def set_assistant_content(
+        self, session_id: str, message_id: str, content: str
+    ) -> tuple[ChatMessage, int]:
+        with self._lock:
+            session = self._require(session_id)
+            message = self._require_message(session, message_id)
+            if message.role != "assistant":
+                raise ValueError("message is not an assistant reply")
+            message.content = content
+            session.last_seq += 1
+            return deepcopy(message), session.last_seq
+
+    def generation_active(self, session_id: str) -> bool:
+        with self._lock:
+            session = self._sessions.get(session_id)
+            if session is None:
+                return False
+            return any(
+                message.role == "assistant" and message.status == "streaming"
+                for message in session.messages
+            )
+
     def finish_assistant_message(
         self, session_id: str, message_id: str, *, interrupted: bool
     ) -> tuple[ChatMessage, int]:

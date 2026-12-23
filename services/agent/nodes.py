@@ -250,11 +250,12 @@ def query_node(state: AgentState, config: RunnableConfig) -> dict:
         tool_text=tool_text,
     )
     try:
-        raw = rag.generate_answer(
+        raw = _generate_raw(
             question,
             boundary.retrieved,
             system=boundary.system,
             evaluation=session_id is not None,
+            config=config,
         )
     except Exception as exc:
         return {
@@ -278,6 +279,56 @@ def query_node(state: AgentState, config: RunnableConfig) -> dict:
         "error": None,
         "trace_steps": [_step("query", _next_order(state), "answer generated")],
     }
+
+
+def _chat_stream(config: RunnableConfig) -> bool:
+    configurable = config.get("configurable") if isinstance(config, dict) else None
+    return isinstance(configurable, dict) and configurable.get("chat_stream") is True
+
+
+def _generate_raw(
+    question: str,
+    context: list[dict],
+    *,
+    system: str,
+    evaluation: bool,
+    config: RunnableConfig,
+) -> str:
+    if not _chat_stream(config):
+        return rag.generate_answer(
+            question,
+            context,
+            system=system,
+            evaluation=evaluation,
+        )
+    from services.agent.chat_stream import (
+        AnswerExtractor,
+        current_stream_handle,
+        emit_delta,
+    )
+
+    parts: list[str] = []
+    extractor = AnswerExtractor() if evaluation else None
+    for delta in rag.stream_answer(
+        question,
+        context,
+        system=system,
+        evaluation=evaluation,
+        handle=current_stream_handle(),
+    ):
+        parts.append(delta)
+        if extractor is None:
+            emit_delta(delta)
+        else:
+            for piece in extractor.feed(delta):
+                emit_delta(piece)
+    if extractor is not None:
+        for piece in extractor.finish():
+            emit_delta(piece)
+    raw = "".join(parts).strip()
+    if not raw:
+        raise rag.AnswerError("Generation model returned an empty answer")
+    return raw
 
 
 def _proposal_session(value: object) -> str | None:

@@ -1,7 +1,4 @@
-"""JWT-protected chat sessions and the owner-only WebSocket channel.
-
-This router does not call the support agent, its tools, or the generation model.
-"""
+"""JWT-protected chat sessions and the owner-only WebSocket channel."""
 
 from __future__ import annotations
 
@@ -25,6 +22,7 @@ from app.chat.auth import (
 from app.chat.bus import bus
 from app.chat.locations import require_location_id
 from app.chat.store import store
+from app.chat.turn import generation_running, start_turn
 from app.deps import current_user_email
 
 logger = logging.getLogger("brasaland.chat")
@@ -128,6 +126,16 @@ def _handle_inbound(session_id: str, payload: Any) -> None:
                 _error_event(session_id, "invalid_input", "session_id does not match."),
             )
             return
+        if generation_running(session_id):
+            bus.publish(
+                session_id,
+                _error_event(
+                    session_id,
+                    "generation_in_progress",
+                    "A reply is already being generated for this session.",
+                ),
+            )
+            return
         _message, seq = store.append_user_message(session_id, text.strip())
         bus.publish(
             session_id,
@@ -137,6 +145,7 @@ def _handle_inbound(session_id: str, payload: Any) -> None:
                 "_seq": seq,
             },
         )
+        start_turn(session_id, text.strip())
         return
     if event == "interrupt_requested":
         new_input = data.get("new_input") if isinstance(data, dict) else None
