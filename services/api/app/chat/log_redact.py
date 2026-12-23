@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import sys
 
 _TOKEN_QUERY = re.compile(r"([?&]token=)[^&\s]+", re.I)
 
@@ -29,7 +30,27 @@ class TokenRedactFilter(logging.Filter):
         return True
 
 
+def _restore_uvicorn_logging() -> None:
+    """Prefect raises uvicorn loggers to WARNING and drops their handlers."""
+    uvicorn_logger = logging.getLogger("uvicorn")
+    error_logger = logging.getLogger("uvicorn.error")
+    access_logger = logging.getLogger("uvicorn.access")
+    uvicorn_logger.setLevel(logging.INFO)
+    error_logger.setLevel(logging.INFO)
+    access_logger.setLevel(logging.INFO)
+    uvicorn_logger.propagate = False
+    if not uvicorn_logger.handlers:
+        uvicorn_logger.addHandler(logging.StreamHandler())
+    if not error_logger.handlers:
+        error_logger.addHandler(logging.StreamHandler())
+    error_logger.propagate = False
+    if not access_logger.handlers:
+        access_logger.addHandler(logging.StreamHandler(sys.stdout))
+    access_logger.propagate = False
+
+
 def install_token_redact_filter() -> None:
+    _restore_uvicorn_logging()
     token_filter = TokenRedactFilter()
     for name in ("", "uvicorn", "uvicorn.access", "uvicorn.error", "brasaland.chat", "brasaland.api"):
         logger = logging.getLogger(name)

@@ -307,6 +307,18 @@ def test_token_query_is_redacted_from_logs() -> None:
     assert "super-secret-jwt" not in record.getMessage()
 
 
+def test_app_import_keeps_uvicorn_access_logging_enabled(client: TestClient) -> None:
+    del client
+    access = logging.getLogger("uvicorn.access")
+    error = logging.getLogger("uvicorn.error")
+    assert access.handlers
+    assert error.handlers
+    assert access.level <= logging.INFO
+    assert error.level <= logging.INFO
+    assert any(isinstance(item, TokenRedactFilter) for item in access.filters)
+    assert any(isinstance(item, TokenRedactFilter) for item in error.filters)
+
+
 def test_channel_name_and_slow_subscriber_do_not_block_publish(client: TestClient) -> None:
     del client
     assert channel_name("chat_abc") == "chat.chat_abc"
@@ -320,6 +332,31 @@ def test_channel_name_and_slow_subscriber_do_not_block_publish(client: TestClien
     time.sleep(0.05)
     assert queue.qsize() <= 1
     bus.maxsize = 512
+
+
+def test_slow_subscriber_closes_with_1013(client: TestClient) -> None:
+    token = _register_and_login(client, OWNER)
+    session_id = _create_session(client, token)["session_id"]
+    bus.maxsize = 1
+    try:
+        with client.websocket_connect(f"/chat/ws/{session_id}") as socket:
+            socket.send_json({"token": token})
+            assert socket.receive_json()["event"] == "session_snapshot"
+            for index in range(8):
+                bus.publish(
+                    session_id,
+                    {
+                        "event": "token_chunk",
+                        "data": {"session_id": session_id, "token": str(index), "sequence": index},
+                        "_seq": 100 + index,
+                    },
+                )
+            with pytest.raises(WebSocketDisconnect) as caught:
+                for _ in range(12):
+                    socket.receive_json()
+            assert int(caught.value.code) == 1013
+    finally:
+        bus.maxsize = 512
 
 
 def test_expired_handshake_token_closes_unauthenticated(client: TestClient) -> None:

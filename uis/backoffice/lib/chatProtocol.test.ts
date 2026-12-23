@@ -12,6 +12,7 @@ import {
   chatSocketUrl,
   emptyChatState,
   nextChatAttempt,
+  nextChatGone,
   outboundChatEvent,
 } from "./chatProtocol.ts";
 
@@ -30,6 +31,12 @@ describe("chat reconnect and close codes", () => {
     assert.equal(chatCloseAction(4404), "gone");
     assert.equal(chatCloseAction(1013), "reconnect");
     assert.equal(chatCloseAction(1006), "reconnect");
+  });
+
+  it("clears a gone session when a new session id starts", () => {
+    assert.equal(nextChatGone(false, false, 4404), true);
+    assert.equal(nextChatGone(true, true), false);
+    assert.equal(nextChatGone(true, false, 1013), true);
   });
 
   it("opens the socket without a query token", () => {

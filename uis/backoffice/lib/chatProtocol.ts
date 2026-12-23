@@ -58,6 +58,16 @@ export function chatCloseAction(code: number): CloseAction {
   return "reconnect";
 }
 
+export function nextChatGone(
+  currentGone: boolean,
+  sessionChanged: boolean,
+  closeCode?: number,
+): boolean {
+  if (sessionChanged) return false;
+  if (closeCode !== undefined && chatCloseAction(closeCode) === "gone") return true;
+  return currentGone;
+}
+
 export function chatSocketUrl(apiBase: string, sessionId: string): string {
   const base = apiBase.replace(/\/+$/, "");
   const wsBase = base.startsWith("https://")

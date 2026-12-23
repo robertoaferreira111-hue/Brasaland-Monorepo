@@ -370,3 +370,41 @@ def test_second_user_message_during_generation_is_rejected(
 def test_cancel_generation_is_available(client: TestClient) -> None:
     del client
     cancel_generation("chat_missing")
+
+
+def test_output_blocked_replaces_stored_reply_and_session_stays_usable(
+    client: TestClient, live_turn: pytest.MonkeyPatch
+) -> None:
+    from services.agent.harness.responses import CONFIDENTIAL_REFUSAL
+
+    def blocked(*_args: object, **_kwargs: object) -> Iterator[str]:
+        yield '{"answer":"The payroll total is 12000.","memory_action":"none"}'
+
+    live_turn.setattr("services.agent.nodes.rag.stream_answer", blocked)
+    token = _login(client)
+    session_id = _session(client, token)
+    with client.websocket_connect(f"/chat/ws/{session_id}?token={token}") as socket:
+        socket.receive_json()
+        socket.send_json(
+            {
+                "event": "user_message",
+                "data": {"session_id": session_id, "text": "How many points for Gold?"},
+            }
+        )
+        events = _collect_until(socket, "error")
+        error = events[-1]
+        socket.send_json(
+            {
+                "event": "user_message",
+                "data": {"session_id": session_id, "text": "Are you there?"},
+            }
+        )
+        follow = socket.receive_json()
+    stored = store.get(session_id)
+    assert stored is not None
+    assistant = [message for message in stored.messages if message.role == "assistant"][0]
+    assert error["data"]["code"] == "output_blocked"
+    assert error["data"]["message"] == CONFIDENTIAL_REFUSAL
+    assert assistant.content == CONFIDENTIAL_REFUSAL
+    assert "payroll" not in assistant.content.casefold()
+    assert follow["event"] in {"user_message", "error"}

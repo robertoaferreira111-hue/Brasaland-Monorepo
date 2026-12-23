@@ -10,6 +10,7 @@ import {
   CHAT_SESSION_KEY,
   emptyChatState,
   nextChatAttempt,
+  nextChatGone,
   outboundChatEvent,
   type ChatState,
 } from "@/lib/chatProtocol";
@@ -62,6 +63,7 @@ export function useManagerChat(sessionId: string) {
   }, [state.generating]);
 
   useEffect(() => {
+    setGone((current) => nextChatGone(current, true));
     if (!sessionId) return;
     const parent = new AbortController();
     let stopped = false;
@@ -134,7 +136,7 @@ export function useManagerChat(sessionId: string) {
         }
         if (action === "gone") {
           clearStoredChatSession();
-          setGone(true);
+          setGone((current) => nextChatGone(current, false, closed.code));
           setConnection("closed");
           setState((current) => ({
             ...current,

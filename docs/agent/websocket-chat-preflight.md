@@ -796,3 +796,59 @@ contains `:`. The local `node_modules/.bin` tools were used instead.
   `generation_in_progress` UI paths were not exercised.
 - Whether a later live loyalty question will stream tier details or
   the observed personal-use redirect remains UNKNOWN.
+
+## Phase 5 — final verification
+
+Date: 2026-12-23. HEAD before this phase: `27d465d`. After fetch,
+`origin/main` remained `11edd09`.
+
+### Starting conditions
+
+| Check | Result |
+| --- | --- |
+| Branch `feature/websocket-chat` contains `27d465d` and `origin/main` | Pass |
+
+### Gaps closed in this phase
+
+- `test_output_blocked_replaces_stored_reply_and_session_stays_usable`
+- `test_slow_subscriber_closes_with_1013`
+- Prefect had raised uvicorn loggers to WARNING and dropped access
+  handlers, so `?token=` lines never appeared. `install_token_redact_filter`
+  now restores INFO handlers. A live access log then showed
+  `WebSocket /chat/ws/{session_id}?token=[redacted]`. The raw JWT was
+  absent.
+- After close 4404, **New session** left the gone alert on screen.
+  A new `session_id` now clears that flag.
+- CI workflow `.github/workflows/websocket-chat.yml` runs the chat
+  backend suites and `npm run test:chat` with a fake provider.
+- The production image now copies `services/agent` and runs from
+  `/opt/brasaland/services/api` so `app.main` can import.
+
+### Observed close codes and error paths
+
+| Path | How it was exercised | Result |
+| --- | --- | --- |
+| 4401 | Browser: invalid access and refresh tokens on `/chat` | Redirected to `/login?next=%2Fchat`. Live socket also closed 4401. |
+| 4403 | Browser: second staff account opened the owner session | `This chat session belongs to another account.` Live socket closed 4403. |
+| 4404 | Browser: stored `session_id` `chat_missing_phase5` | `That chat session is gone. Start a new session to continue.` Live socket closed 4404. A later new session connected. |
+| 1013 | Automated `test_slow_subscriber_closes_with_1013` | Browser fill of the 512-slot queue is impractical. |
+| `generation_in_progress` | Browser: second socket sent a second `user_message` during a live turn | Alert `A reply is already being generated for this session.` Draft restored. |
+| `output_blocked` | Automated fake stream emitting payroll text | Live payroll question was stopped by the input confidential refusal, so the output path did not fire. |
+| `generation_failed` | Automated provider exception | A live provider failure was not forced. |
+
+### Phase 5 verification
+
+| Suite | Result |
+| --- | --- |
+| Chat backend suites without generation keys | 43 passed in 95.80s |
+| `uis/backoffice` `npm run test:chat` | 11 passed |
+| `uis/backoffice` `tsc --noEmit` via local binary | Pass |
+| Full `services/api` pytest | 211 passed in 241.52s |
+| Production image `brasaland-api-phase5` | Build succeeded. Container imported `app.main` and `services.agent`, `GET /health` returned 200. |
+
+### Phase 5 UNKNOWN
+
+- Hosted WebSocket proxy behavior remains UNKNOWN.
+- Supervisor viewing is not enabled: sockets stay owner-only.
+- Chat history is process memory and is lost on restart.
+- Unauthenticated `POST /agent/query` remains a follow-up.
