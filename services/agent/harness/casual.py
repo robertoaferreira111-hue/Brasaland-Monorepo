@@ -50,6 +50,8 @@ def answer_casual(question: str) -> tuple[str, bool, str | None, str | None]:
                 raise rag.AnswerError("Generation model returned an empty answer")
         else:
             raw = rag.complete_turn(prompt, system=MANAGER_SYSTEM)
+    except rag.GenerationCancelled:
+        raise
     except Exception:
         raw = _offline_brief(question)
     text = ensure_redirect(raw)

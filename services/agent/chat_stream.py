@@ -13,6 +13,9 @@ _CHAT_STREAM = contextvars.ContextVar("brasaland_chat_stream", default=False)
 _STREAM_HANDLE: contextvars.ContextVar[object | None] = contextvars.ContextVar(
     "brasaland_chat_stream_handle", default=None
 )
+_CANCEL_EVENT: contextvars.ContextVar[object | None] = contextvars.ContextVar(
+    "brasaland_chat_cancel", default=None
+)
 
 
 def enable_chat_stream() -> contextvars.Token[bool]:
@@ -33,6 +36,26 @@ def reset_stream_handle(token: contextvars.Token[object | None]) -> None:
 
 def current_stream_handle() -> object | None:
     return _STREAM_HANDLE.get()
+
+
+def bind_cancel_event(event: object) -> contextvars.Token[object | None]:
+    return _CANCEL_EVENT.set(event)
+
+
+def reset_cancel_event(token: contextvars.Token[object | None]) -> None:
+    _CANCEL_EVENT.reset(token)
+
+
+def chat_cancelled() -> bool:
+    event = _CANCEL_EVENT.get()
+    return bool(event is not None and getattr(event, "is_set", lambda: False)())
+
+
+def raise_if_chat_cancelled() -> None:
+    if chat_stream_enabled() and chat_cancelled():
+        import data.pipelines.rag as rag
+
+        raise rag.GenerationCancelled("Generation cancelled")
 
 
 def chat_stream_enabled() -> bool:

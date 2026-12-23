@@ -307,7 +307,7 @@ def test_channel_name_and_slow_subscriber_do_not_block_publish(client: TestClien
     assert elapsed < 0.5
     time.sleep(0.05)
     assert queue.qsize() <= 1
-    bus.maxsize = 64
+    bus.maxsize = 512
 
 
 def test_expired_handshake_token_closes_unauthenticated(client: TestClient) -> None:

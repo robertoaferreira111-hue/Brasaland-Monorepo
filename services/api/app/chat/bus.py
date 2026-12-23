@@ -13,7 +13,7 @@ from typing import Any
 
 logger = logging.getLogger("brasaland.chat")
 
-QUEUE_MAXSIZE = 64
+QUEUE_MAXSIZE = 512
 
 
 def channel_name(session_id: str) -> str:

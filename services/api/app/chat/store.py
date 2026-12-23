@@ -126,6 +126,8 @@ class ChatStore:
     def start_assistant_message(self, session_id: str) -> tuple[ChatMessage, int]:
         with self._lock:
             session = self._require(session_id)
+            if session.status == "interrupted":
+                session.status = "active"
             message = ChatMessage(
                 message_id=new_message_id(),
                 role="assistant",
@@ -170,6 +172,20 @@ class ChatStore:
                 for message in session.messages
             )
 
+    def interrupt_streaming_message(
+        self, session_id: str, message_id: str
+    ) -> tuple[ChatMessage, int] | None:
+        """Mark a still-streaming reply interrupted. Leave its released text unchanged."""
+        with self._lock:
+            session = self._require(session_id)
+            message = self._require_message(session, message_id)
+            if message.role != "assistant" or message.status != "streaming":
+                return None
+            message.status = "interrupted"
+            session.status = "interrupted"
+            session.last_seq += 1
+            return deepcopy(message), session.last_seq
+
     def finish_assistant_message(
         self, session_id: str, message_id: str, *, interrupted: bool
     ) -> tuple[ChatMessage, int]:
@@ -178,6 +194,8 @@ class ChatStore:
             message = self._require_message(session, message_id)
             if message.role != "assistant":
                 raise ValueError("message is not an assistant reply")
+            if message.status != "streaming":
+                return deepcopy(message), session.last_seq
             message.status = "interrupted" if interrupted else "completed"
             if interrupted:
                 session.status = "interrupted"

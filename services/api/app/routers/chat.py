@@ -22,7 +22,7 @@ from app.chat.auth import (
 from app.chat.bus import bus
 from app.chat.locations import require_location_id
 from app.chat.store import store
-from app.chat.turn import generation_running, start_turn
+from app.chat.turn import generation_running, remember_user_text, request_interrupt, start_turn
 from app.deps import current_user_email
 
 logger = logging.getLogger("brasaland.chat")
@@ -145,6 +145,7 @@ def _handle_inbound(session_id: str, payload: Any) -> None:
                 "_seq": seq,
             },
         )
+        remember_user_text(session_id, text.strip(), reset=True)
         start_turn(session_id, text.strip())
         return
     if event == "interrupt_requested":
@@ -160,8 +161,9 @@ def _handle_inbound(session_id: str, payload: Any) -> None:
             )
             return
         _message, seq = store.append_user_message(session_id, new_input.strip())
-        bus.publish(
+        request_interrupt(
             session_id,
+            new_input.strip(),
             {
                 "event": "interrupt_requested",
                 "data": {"session_id": session_id, "new_input": new_input.strip()},

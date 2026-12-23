@@ -549,3 +549,143 @@ events, time to first chunk 3.449s, last chunk 3.482s, ended with
   log files stayed empty. The log filter unit check still redacts the
   query value.
 - Hosted WebSocket proxy behavior remains UNKNOWN.
+
+## Phase 3 — interrupt and redirect
+
+Date: 2026-12-22. HEAD before this phase: `c94d6a1`. After fetch,
+`origin/main` remained `11edd09`. Credentials came only from this
+checkout’s git-ignored `.env`. Values were not copied or edited here.
+
+### Starting conditions
+
+| Check | Result |
+| --- | --- |
+| Branch `feature/websocket-chat` contains `c94d6a1` and `origin/main` | Pass |
+
+### Pacing
+
+A long, non-confidential waste-protocol question was streamed on
+instrumented uvicorn `127.0.0.1:8014` before the holdback change, then
+again on `127.0.0.1:8015` after it.
+
+Before, server log: 131 provider deltas over 0.363s, 110 `token_chunk`
+events over 0.357s, first chunk 0.014s after the first provider delta.
+Client chunk span was 0.356s. Chat holdback and LangGraph `custom`
+events tracked the provider clock. The short Gold-tier answer in Phase 2
+finished at the provider in about 45ms, so its chunks arrived as a burst
+because the model completed quickly.
+
+One chat-layer over-hold was present: a trailing bare number such as
+`50` kept a 48-character window closed, which can swallow a short reply
+until finish. `review_output` is unchanged. The 48-character window now
+applies only after a quantity with a unit, matching the recipe guard.
+A bare number holds only that number.
+
+After the holdback change, one live waste-protocol run produced 107
+provider deltas over 0.235s and 91 `token_chunk` events over 0.357s,
+first chunk 0.005s after the first provider delta, 526 characters, two
+paragraphs. An earlier post-change run of the same question produced 172
+deltas over 0.475s and 152 chunks over 0.583s, 872 characters, three
+paragraphs. Chunk timing still follows the provider. The remaining burst
+is the model finishing in a few hundred milliseconds. No artificial
+delay or re-chunking was added.
+
+Options if a slower live display is required later: a provider or model
+that emits tokens over a longer wall time, or a client-side display
+pace. Neither was implemented.
+
+Any reviewed suffix that was not streamed, including a memory
+confirmation or casual redirect, is now published as `token_chunk`
+before `generation_completed`. Automated checks compare the live token
+stream, the stored assistant message, and the snapshot.
+
+The chat subscriber queue grew from 64 to 512 because a long waste
+answer produced more than 64 `token_chunk` events.
+
+### Interrupt behavior
+
+Inbound `interrupt_requested` stores only the typed `new_input`. Under
+the token publish lock the server then publishes `interrupt_requested`,
+sets the cancel flag, closes the provider handle, marks the streaming
+assistant message `interrupted` without changing its released text, and
+publishes `generation_interrupted` when a generation was running. The
+redirected turn starts immediately with a new `message_id`. The old
+worker is not awaited. After cancel, `_publish_token` drops further
+chunks from that epoch. A cancelled turn writes no memory and emits
+neither `generation_completed` nor `error`.
+
+The agent question for the new turn is the original text, then
+`The manager corrected that question: {new_input}` for each later
+correction. That combined string goes through the existing
+`screen_question` path. Input guards have no maximum-length check.
+Screening side effects are those of `screen_question` on the combined
+text: security, content label, casual redirect, and the extraction
+streak counter. An interrupt after completion, or while idle, publishes
+no `generation_interrupted` and starts a normal turn, still combined
+with the previous question when one exists. Dropping a WebSocket
+unsubscribes only.
+
+Session status moves `active` → `interrupted` on abort, then `active`
+when the redirected assistant message starts.
+
+LangGraph `interrupt()` is not called.
+
+### Draft design answer: stream abort versus `interrupt()`
+
+Stream abort stops tokens by cancelling the in-flight generation: the
+chat turn sets a cancel flag, `StreamHandle.cancel()` shuts down and
+closes the provider socket, and later `token_chunk` events from that
+epoch are refused. LangGraph `interrupt()` pauses a graph for
+human-in-the-loop input. It does not close a blocking urllib read and
+would not by itself stop provider tokens. This phase uses abort only.
+The partial assistant message stays stored with status `interrupted`
+and the text already released. The next assistant reply is a new
+message for the redirected turn.
+
+### Live interrupt runs
+
+Host `127.0.0.1:8015`.
+
+Before the first token: Gold-tier question, interrupt with
+`wait, I asked how many points Silver needs`. Events:
+`user_message`, `interrupt_requested`, `generation_interrupted`, then
+the new turn’s `token_chunk` events and `generation_completed`. The
+interrupted assistant message was empty. One run’s new reply was
+`Silver tier requires 20–49 points.` A later run named Silver and
+pointed at the loyalty-program reference. The cancelled Gold turn never
+opened a provider stream.
+
+Mid-stream: waste-protocol question, interrupt after the first chunks,
+correction `stop, name the three waste categories in one sentence.`
+Partial stored text `Th`, status `interrupted`. No `token_chunk` between
+`interrupt_requested` and `generation_interrupted`. New reply:
+`The three waste categories are expiration, kitchen error, and unexplained shrinkage.`
+The cancelled provider handle had an attached socket; after
+`cancel()`, that socket reported closed. The cancelled stream did not
+reach `provider_done`.
+
+A mid-stream correction that asked the model to “just list” the
+categories once stored the raw evaluation JSON because
+`parse_model_output` keeps a non-string `answer` as the raw body. That
+parser rule was left unchanged.
+
+### Phase 3 verification
+
+| Suite | Result |
+| --- | --- |
+| `tests/chat/test_websocket_chat.py`, `tests/chat/test_agent_stream.py`, `tests/chat/test_interrupt.py` | 37 passed in 51.90s. Phase 2 chat was 20 passed. |
+| `tests/pipelines/test_guardrails_injection.py` | 29 passed |
+| `tests/pipelines/test_agent_memory*.py` | 71 passed |
+| Agent routing / evals / MCP / external-tool evals | 33 passed |
+| Full `services/api` pytest, `RFP_INTAKE_TEST_DATABASE_URL` unset | 182 passed, 29 skipped in 101.47s. Phase 2 was 182 passed, 29 skipped. |
+| Isolated staff-lock | 1 passed in 19.17s |
+| `tests/pipelines/test_rfp_*.py` | 207 passed in 568.81s. Phase 2 was 207 passed. |
+| `uis/backoffice` `npm run test:rfp-display` | 46 passed |
+
+### Phase 3 UNKNOWN
+
+- Live uvicorn access-log lines for `?token=` were not captured.
+- Hosted WebSocket proxy behavior remains UNKNOWN.
+- Whether a later live model reply will answer a loyalty correction
+  with the tier range or a manual redirect varies by run. Both observed
+  replies named Silver.

@@ -295,7 +295,10 @@ def open_complete_stream(
         },
     )
     collected: list[str] = []
+    aborted = False
     try:
+        if handle.cancelled:
+            raise GenerationCancelled("Generation cancelled")
         try:
             response = urllib.request.urlopen(request, timeout=60)
         except urllib.error.HTTPError as exc:
@@ -316,6 +319,8 @@ def open_complete_stream(
                         raise GenerationCancelled("Generation cancelled") from exc
                     raise AnswerError("Generation stream failed") from exc
                 if not raw_line:
+                    if handle.cancelled:
+                        raise GenerationCancelled("Generation cancelled")
                     break
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line or line.startswith(":"):
@@ -333,11 +338,16 @@ def open_complete_stream(
                 if isinstance(delta, str) and delta:
                     collected.append(delta)
                     yield delta
+        except GenerationCancelled:
+            aborted = True
+            raise
         finally:
+            # Capture a user abort before the cleanup close marks the handle.
+            aborted = aborted or handle.cancelled
             handle.cancel()
     finally:
         _CURRENT_STREAM.handle = None
-    if handle.cancelled and not collected:
+    if aborted:
         raise GenerationCancelled("Generation cancelled")
     if not "".join(collected).strip():
         raise AnswerError("Generation model returned an empty answer")

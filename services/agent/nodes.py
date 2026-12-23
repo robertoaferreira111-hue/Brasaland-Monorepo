@@ -67,6 +67,9 @@ def _next_order(state: AgentState) -> int:
 
 
 def receive_question(state: AgentState) -> dict:
+    from services.agent.chat_stream import raise_if_chat_cancelled
+
+    raise_if_chat_cancelled()
     raw = state.get("question", "")
     question = raw.strip() if isinstance(raw, str) else ""
     if not question:
@@ -76,6 +79,7 @@ def receive_question(state: AgentState) -> dict:
             "trace_steps": [_step("receive_question", 1, "empty question")],
         }
     decision = screen_question(question, state.get("session_id"))
+    raise_if_chat_cancelled()
     if decision.action == "allow":
         return {
             "question": question,
@@ -130,7 +134,10 @@ def after_route(state: AgentState) -> str:
 
 
 def lookup_ticket_node(state: AgentState) -> dict:
+    from services.agent.chat_stream import raise_if_chat_cancelled
     from services.agent.mcp_incidents import lookup_incidents
+
+    raise_if_chat_cancelled()
 
     incident_id = state.get("incident_id")
     action = state.get("incident_action") or ("get_status" if incident_id else "list")
@@ -194,8 +201,14 @@ def after_failure(state: AgentState) -> str:
 
 
 def retrieve_node(state: AgentState) -> dict:
+    from services.agent.chat_stream import raise_if_chat_cancelled
+
+    raise_if_chat_cancelled()
     try:
         context = rag.retrieve(state["question"])
+        raise_if_chat_cancelled()
+    except rag.GenerationCancelled:
+        raise
     except Exception as exc:
         return {
             "retrieved_context": None,
@@ -234,6 +247,9 @@ def after_retrieve(state: AgentState) -> str:
 
 
 def query_node(state: AgentState, config: RunnableConfig) -> dict:
+    from services.agent.chat_stream import raise_if_chat_cancelled
+
+    raise_if_chat_cancelled()
     context = list(state.get("retrieved_context") or [])
     tool_text = None
     if state.get("tool_results"):
@@ -257,6 +273,8 @@ def query_node(state: AgentState, config: RunnableConfig) -> dict:
             evaluation=session_id is not None,
             config=config,
         )
+    except rag.GenerationCancelled:
+        raise
     except Exception as exc:
         return {
             "error": f"Generation failed: {exc}",
@@ -270,6 +288,7 @@ def query_node(state: AgentState, config: RunnableConfig) -> dict:
     answer = raw
     proposal = None
     if session_id is not None:
+        raise_if_chat_cancelled()
         evaluation = parse_model_output(raw)
         answer = evaluation.answer
         answer, proposal = _memory_turn(state, config, session_id, evaluation)
@@ -305,6 +324,7 @@ def _generate_raw(
         AnswerExtractor,
         current_stream_handle,
         emit_delta,
+        raise_if_chat_cancelled,
     )
 
     parts: list[str] = []
@@ -316,12 +336,14 @@ def _generate_raw(
         evaluation=evaluation,
         handle=current_stream_handle(),
     ):
+        raise_if_chat_cancelled()
         parts.append(delta)
         if extractor is None:
             emit_delta(delta)
         else:
             for piece in extractor.feed(delta):
                 emit_delta(piece)
+    raise_if_chat_cancelled()
     if extractor is not None:
         for piece in extractor.finish():
             emit_delta(piece)

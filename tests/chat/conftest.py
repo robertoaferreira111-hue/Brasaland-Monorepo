@@ -31,12 +31,15 @@ def isolate_chat(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("app.routers.chat.start_turn", lambda session_id, question: None)
     from app.chat.bus import bus
     from app.chat.store import store
+    from app.chat.turn import reset_for_tests
 
     store.reset_for_tests()
     bus.reset_for_tests()
+    reset_for_tests()
     yield
     store.reset_for_tests()
     bus.reset_for_tests()
+    reset_for_tests()
 
 
 @pytest.fixture()

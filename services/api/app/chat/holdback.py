@@ -38,10 +38,12 @@ _INGREDIENTS = ("salt", "sauce", "pepper", "garlic", "cumin", "ingredient")
 _UNITS = ("grams", "gram", "ounces", "ounce", "cups", "cup", "kg", "ml", "oz", "g")
 _EMAIL_TAIL = re.compile(r"[\w.+-]+@[\w.-]*$")
 _TOKEN_TAIL = re.compile(r"[\w.+-]+$")
-_QUANTITY_TAIL = re.compile(
-    r"\d+(?:\.\d+)?(?:\s*(?:g|kg|ml|grams|gram|ounces|ounce|oz|cups|cup))?$",
+_QUANTITY_WITH_UNIT = re.compile(
+    r"\d+(?:\.\d+)?\s*(?:g|kg|ml|grams|gram|ounces|ounce|oz|cups|cup)$",
     re.I,
 )
+_BARE_NUMBER = re.compile(r"\d+(?:\.\d+)?$")
+_NUMBER_THEN_SPACE = re.compile(r"\d+(?:\.\d+)?\s+$")
 
 
 class GuardBlocked(Exception):
@@ -79,11 +81,18 @@ def releasable_length(text: str) -> int:
     last_line = text.rsplit("\n", 1)[-1]
     if last_line.casefold().startswith("customer_id:") and not text.endswith("\n"):
         hold = max(hold, len(last_line))
-    quantity = _QUANTITY_TAIL.search(text)
-    if quantity and any(ch.isdigit() for ch in quantity.group(0)):
-        hold = max(hold, min(len(text), len(quantity.group(0)) + 48))
-    elif re.search(r"\d", text[-52:]):
-        hold = max(hold, _prefix_hold(text, _UNITS))
+    # The recipe guard needs a quantity with a unit, then up to 48 characters.
+    # A bare number such as "50" is not that pattern, so it must not swallow
+    # the rest of a short reply and release it only at the end.
+    with_unit = _QUANTITY_WITH_UNIT.search(text)
+    if with_unit:
+        hold = max(hold, min(len(text), len(with_unit.group(0)) + 48))
+    else:
+        bare = _BARE_NUMBER.search(text) or _NUMBER_THEN_SPACE.search(text)
+        if bare:
+            hold = max(hold, len(bare.group(0)))
+        elif re.search(r"\d", text[-52:]):
+            hold = max(hold, _prefix_hold(text, _UNITS))
     return max(0, len(text) - hold)
 
 

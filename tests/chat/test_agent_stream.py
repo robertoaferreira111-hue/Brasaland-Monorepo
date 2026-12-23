@@ -103,6 +103,62 @@ def test_tokens_arrive_before_the_fake_provider_finishes(
     assert stored.messages[-1].status == "completed"
 
 
+def test_bare_number_does_not_hold_the_rest_of_a_short_reply() -> None:
+    holdback = Holdback()
+    released = holdback.push("Gold starts at 50")
+    assert "Gold starts at" in released
+    assert holdback.released.startswith("Gold starts at")
+    rest = holdback.push(" points.")
+    rest += holdback.finish()
+    assert holdback.released == "Gold starts at 50 points."
+    assert "50" in (released + rest)
+
+
+def test_quantity_with_unit_still_holds_the_recipe_window() -> None:
+    holdback = Holdback()
+    assert holdback.push("Use 2 kg") == ""
+    with pytest.raises(GuardBlocked):
+        holdback.push(" of salt in the mix")
+        holdback.finish()
+
+
+def test_final_suffix_is_streamed_before_completion(
+    client: TestClient, live_turn: pytest.MonkeyPatch
+) -> None:
+    def fake_stream(*_args: object, **_kwargs: object) -> Iterator[str]:
+        yield '{"answer":"Hello there","memory_action":"none"}'
+
+    def fake_memory(state, config, session_id, evaluation):
+        del state, config, session_id, evaluation
+        return "Hello there\n\nShould I remember this for Brasaland El Poblado? note", None
+
+    live_turn.setattr("services.agent.nodes.rag.stream_answer", fake_stream)
+    live_turn.setattr("services.agent.nodes._memory_turn", fake_memory)
+    token = _login(client)
+    session_id = _session(client, token)
+    with client.websocket_connect(f"/chat/ws/{session_id}?token={token}") as socket:
+        socket.receive_json()
+        socket.send_json(
+            {
+                "event": "user_message",
+                "data": {"session_id": session_id, "text": "How many points for Gold?"},
+            }
+        )
+        events = _collect_until(socket, "generation_completed", limit=40)
+    streamed = "".join(
+        item["data"]["token"] for item in events if item.get("event") == "token_chunk"
+    )
+    stored = store.get(session_id)
+    assert stored is not None
+    assert streamed == stored.messages[-1].content
+    snapshot = store.snapshot(session_id)
+    assert snapshot is not None
+    payload, _seq = snapshot
+    assert payload["messages"][-1]["content"] == streamed
+    assert "Should I remember this" in streamed
+    assert events[-1]["event"] == "generation_completed"
+
+
 def test_guard_holds_a_violation_split_across_segments() -> None:
     holdback = Holdback()
     assert holdback.push("The ") == "The "
