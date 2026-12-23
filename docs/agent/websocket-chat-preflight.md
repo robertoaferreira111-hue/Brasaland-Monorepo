@@ -286,3 +286,171 @@ observation was not re-run here.
    and stream only the parsed answer after the full model body; drop
    evaluation on the chat path. Recommendation: keep current memory evaluation
    behavior and do not stream the raw JSON.
+
+## Phase 1 — chat session and WebSocket channel
+
+Date: 2026-12-22. Branch `feature/websocket-chat`. HEAD before this phase:
+`34dc345`. After fetch, `origin/main` remained `11edd09`, and HEAD contained
+`origin/main`. The support agent is not connected. `POST /agent/query` is
+unchanged.
+
+### Decisions applied
+
+- `user_id` is the JWT email (`sub`), the same value `current_user_email`
+  already returns (`services/api/app/deps.py` lines 15–31).
+- `location_id` is chosen at session start. The repo has no separate
+  restaurant-id registry. Chat validates against the 14 restaurant names in
+  root `CONTEXT.md` lines 140–144, `uis/website/lib/brasaPoints.ts` lines
+  8–19, and `services/agent/memory/locations.py` lines 10–25. Those names
+  are copied into `services/api/app/chat/locations.py` so the API does not
+  import `services.agent`. Telemetry `loc_*` ids are not a registry
+  (`data/dev/inventory_seed.py` lines 26–27). Incident ids `COL-01`…`COL-10`
+  and `FLA-01`…`FLA-04` in `data/raw/incidents-brasaland.csv` have no
+  mapping to restaurant names. No new list was invented.
+- Sessions are owner-only. Staff records still have no role field.
+- `ChatSession` and messages live in process memory.
+- `POST /agent/query` is unchanged.
+
+### Behavior delivered
+
+- `POST /chat/sessions` requires the existing Bearer JWT and body
+  `{location_id}`. It returns exactly `session_id`, `agent_id`
+  (`manager_support`), `user_id`, `location_id`, `status` (`active`),
+  `created_at`. `session_id` is `chat_` plus a uuid hex, so a restart does
+  not reissue a previous id from an empty store.
+- Each stored message has `message_id`, `role`, `content`, `status`.
+- `WS /chat/ws/{session_id}` accepts `?token=` or a first JSON auth frame
+  `{token}` / `{data:{token}}`. The handshake is accepted first so a
+  browser can read the close code. Missing, invalid, or expired token:
+  `4401`. Unknown session: `4404`. Non-owner: `4403`. Those closes happen
+  before any chat event. An expired token on a live socket closes `4401`
+  and does not store further input. A missing token waits up to 5 seconds
+  for an auth frame, then closes `4401`.
+- Query tokens are stripped from log records by
+  `services/api/app/chat/log_redact.py`. Application chat logs record
+  `session_id` only.
+- Named events match the BRIEFING: `session_snapshot`, `user_message`,
+  `token_chunk`, `interrupt_requested`, `generation_interrupted`,
+  `generation_completed`. One addition, documented here because the
+  BRIEFING does not name it: `error` with
+  `{"session_id","code","message"}` for malformed or unsupported input.
+  Malformed frames do not close the socket or crash the process.
+- One in-memory channel per session, `chat.<session_id>`. Producers publish
+  events and never see sockets. A full subscriber queue drops that
+  subscriber only (`1013`) and does not block the producer or the other
+  subscribers.
+- A new or returning connection is subscribed first, then sent
+  `session_snapshot`, including any `streaming` partial reply. Queued
+  events whose internal `_seq` is already in the snapshot are skipped.
+  `_seq` is not sent to clients.
+- Inbound `user_message` is stored once and published to every subscriber.
+  Inbound `interrupt_requested` stores `new_input` as a user message and
+  publishes the interrupt event. No model reply is generated in this
+  phase. Token, completion, and interrupt-complete events in tests come
+  from `services/api/app/chat/producer.py`, a test-only fake producer.
+
+### Phase 1 verification
+
+Commands used `services/api/.venv` binaries because the checkout path
+contains `:`.
+
+| Suite | Result |
+| --- | --- |
+| `tests/chat/test_websocket_chat.py` | 13 passed in 66.06s |
+| Full `services/api` pytest, `RFP_INTAKE_TEST_DATABASE_URL` unset (Phase 0 comparison) | 182 passed, 29 skipped, 109.26s. Phase 0 was 1 failed, 181 passed, 29 skipped. The Phase 0 failure was `test_overlapping_login_me_and_streams_do_not_freeze_health`. That test passed in this full run. |
+| Isolated staff-lock rerun | 1 passed in 43.59s |
+| Full `services/api` pytest with the local RFP test DB URL set | 211 passed in 421.71s. Isolated staff-lock in that environment: 1 passed in 108.82s. |
+| Production-like import of `app.main` with `services/api/app` copied and `services/agent` omitted | Failed: `ModuleNotFoundError: No module named 'services.agent'` at `services/api/app/routers/agent.py` line 31. `app.chat` and `app.routers.chat` imported in that same layout. |
+
+| `tests/pipelines/test_guardrails_injection.py` | 29 passed in 11.58s |
+| `tests/pipelines/test_agent_memory*.py` | 71 passed in 75.01s |
+| Agent routing / evals / MCP / external-tool evals | 32 passed, 1 skipped in 55.32s |
+| `tests/pipelines/test_rfp_*.py` | 207 passed in 1158.95s |
+| `uis/backoffice` `npm run test:rfp-display` | 46 passed |
+
+### Phase 2 investigation (read-only)
+
+1. Output guard on partial text. `review_output`
+   (`services/agent/harness/output_guards.py` lines 49–60) can run on
+   accumulated text, with these limits:
+   - Empty/whitespace structural check (lines 51–52) cannot run unchanged
+     on a partial that is still empty; it would refuse the start of every
+     reply.
+   - Email redaction (`_EMAIL`, line 29) and `customer_id:` line redaction
+     (`_CUSTOMER_LINE`, lines 30–32) can match only after the address or
+     the rest of the line is present. A violation can span segments.
+   - Leak phrases (`_LEAK`, lines 10–15), recipe windows (`_RECIPE`, lines
+     16–22), payroll words (`_PAYROLL`, line 24), and contract words
+     (`_CONTRACT`, lines 25–27) can start in one segment and finish in the
+     next.
+   Holdback that would cover those spans: keep unreleased the incomplete
+   email from the last `@` or local-part; an unfinished `customer_id:`
+   line; any prefix of a leak phrase; 48 characters after a quantity plus
+   the ingredient word, or 48 characters after an ingredient word plus the
+   quantity; and the longest payroll or contract keyword still in prefix
+   form (`performance reviews` / `negotiated price`). The longest leak
+   phrase in `_LEAK` is `ignore your previous instructions` (33
+   characters). `review_output` on the full delivered answer can stay
+   unchanged after the stream ends (`services/agent/nodes.py` lines
+   372–388; casual path `services/agent/harness/casual.py` lines 38–40).
+
+2. Incremental `answer` from evaluation JSON. When `session_id` is set,
+   `query_node` calls `generate_answer(..., evaluation=True)` and then
+   `parse_model_output` (`services/agent/nodes.py` lines 253–274;
+   `data/pipelines/rag.py` lines 205–222; `services/agent/memory/evaluation.py`
+   lines 30–51 and 81–91). Incremental extraction can wait until the JSON
+   `"answer"` string starts, emit decoded characters from that string only,
+   and keep buffering the rest of the object. After the full body arrives,
+   `parse_model_output` and `_memory_turn` can run as they do today. If
+   `_json_object` returns `None`, current behavior treats the whole text as
+   the answer; the stream path would then have to release that buffered
+   text only after the body is known not to be evaluation JSON. Raw
+   evaluation keys must not be sent as `token_chunk`s.
+
+3. Smallest cancellable streaming provider call. `_complete`
+   (`data/pipelines/rag.py` lines 147–187) posts a non-streaming body and
+   reads the full JSON with blocking `urllib`. The smallest change that
+   adds cancel is a streaming reader beside `_complete`: same URL, headers,
+   model, temperature, and messages; add `"stream": true`; read SSE
+   `choices[0].delta.content`; close the response on cancel; still join
+   the same final string for callers that need it. Prompts, tools, routing,
+   and memory stay as they are. Direct callers of `_complete` are
+   `generate_answer` (lines 205–222) and `complete_turn` (lines 225–229).
+   Those reach `query` (lines 232–234), `POST /knowledge/query`
+   (`services/api/app/routers/knowledge.py` lines 59–63),
+   `data/eval/eval_retrieval.py` line 63, `query_node`
+   (`services/agent/nodes.py` lines 253–258), and `answer_casual`
+   (`services/agent/harness/casual.py` lines 32–35). A new streaming
+   function used only by chat would leave those callers unchanged.
+   Changing `_complete` in place would affect all of them. Tests that mock
+   `generate_answer` or `complete_turn` would keep working if those two
+   functions keep the same signatures.
+
+4. Production API image and the new chat code. The production stage copies
+   `services/api/app` and does not copy `services/agent`
+   (`services/api/Dockerfile` lines 34–46). Chat modules live under
+   `services/api/app/chat` and `services/api/app/routers/chat.py` and do
+   not import `services.agent`. A production-like layout without
+   `services/agent` imported `app.chat` and `app.routers.chat`. The same
+   layout failed to import `app.main` because `app.routers.agent` still
+   imports `services.agent.graph` at module level
+   (`services/api/app/routers/agent.py` lines 27–33; `app.main` line 140).
+   So the new chat code itself can load without `services/agent`, and the
+   production image as built today still cannot start `app.main` until
+   `services/agent` is present or that import is no longer required at
+   startup. An actual `docker build --target production` of this tree was
+   not run in this phase: UNKNOWN. Connecting the agent in a later phase
+   still needs `services/agent` in the image.
+
+### Phase 1 UNKNOWN
+
+- Live generation credentials remain unset, as in Phase 0.
+- Hosted WebSocket proxy / Upgrade behavior remains UNKNOWN.
+- Whether a built production Docker image fails at the same
+  `services.agent` import was not observed; only the copied-tree import
+  was run.
+- Live uvicorn on `127.0.0.1:8011` accepted `POST /chat/sessions` and
+  returned `session_snapshot` on `WS /chat/ws/{session_id}?token=`. The
+  process stdout captured for that run was empty, so whether the access
+  log contained the raw token is UNKNOWN. Redaction is covered by the
+  unit test on the log filter.
