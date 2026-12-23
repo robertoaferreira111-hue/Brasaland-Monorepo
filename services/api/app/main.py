@@ -22,7 +22,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.database import db_request_id
 from app.errors import STORAGE_UNAVAILABLE, StorageError, UNEXPECTED_ERROR
-from app.routers import agent, auth, events, incidents, knowledge, profiles, rfp, tasks, users
+from app.chat.log_redact import install_token_redact_filter
+from app.routers import agent, auth, chat, events, incidents, knowledge, profiles, rfp, tasks, users
 from app.routers.suppliers import router as suppliers_router
 from app.routers.telemetry import router as telemetry_ingest_router
 from app.telemetry import (
@@ -68,15 +69,19 @@ if not logging.getLogger().handlers:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
     )
+install_token_redact_filter()
 
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Bind the in-process bus for the life of this process."""
+    from app.chat.bus import bus as chat_bus
     from app.events.bus import bus
     from data.pipelines.rfp_intake.notifications import register_publisher
 
-    bus.bind_loop(asyncio.get_running_loop())
+    loop = asyncio.get_running_loop()
+    bus.bind_loop(loop)
+    chat_bus.bind_loop(loop)
     register_publisher(bus.publish)
     try:
         yield
@@ -136,6 +141,7 @@ app.include_router(agent.router)
 app.include_router(incidents.router)
 app.include_router(rfp.router)
 app.include_router(events.router)
+app.include_router(chat.router)
 
 
 @app.get("/health")

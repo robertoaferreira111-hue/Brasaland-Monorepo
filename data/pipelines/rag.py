@@ -11,10 +11,11 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:
@@ -185,6 +186,195 @@ def _complete(user_prompt: str, *, system: str | None = None) -> str:
     if not isinstance(answer, str) or not answer.strip():
         raise AnswerError("Generation model returned an empty answer")
     return answer.strip()
+
+
+class GenerationCancelled(AnswerError):
+    """The chat stream closed the provider connection before the reply finished."""
+
+
+class StreamHandle:
+    """One cancellable provider read. cancel() closes the HTTP response."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._response: Any = None
+        self._cancelled = threading.Event()
+
+    def attach(self, response: Any) -> None:
+        with self._lock:
+            self._response = response
+            cancelled = self._cancelled.is_set()
+        if cancelled:
+            self._close_response(response)
+
+    def cancel(self) -> None:
+        self._cancelled.set()
+        with self._lock:
+            response = self._response
+        if response is not None:
+            self._close_response(response)
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancelled.is_set()
+
+    @staticmethod
+    def _close_response(response: Any) -> None:
+        fp = getattr(response, "fp", None)
+        raw = getattr(fp, "raw", None) if fp is not None else None
+        sock = getattr(response, "_sock", None)
+        if sock is None and raw is not None:
+            sock = getattr(raw, "_sock", None)
+        if sock is not None:
+            try:
+                sock.shutdown(2)
+            except Exception:
+                pass
+        try:
+            response.close()
+        except Exception:
+            pass
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+
+
+_CURRENT_STREAM = threading.local()
+
+
+def current_stream() -> StreamHandle | None:
+    return getattr(_CURRENT_STREAM, "handle", None)
+
+
+def cancel_current_stream() -> None:
+    handle = current_stream()
+    if handle is not None:
+        handle.cancel()
+
+
+def _generation_settings() -> tuple[str, str, str]:
+    _load_env()
+    generation = _required("GENERATION_MODEL")
+    embedding = _required("EMBEDDING_MODEL")
+    if generation == embedding:
+        raise AnswerError("GENERATION_MODEL and EMBEDDING_MODEL must be different models")
+    base = os.getenv("GENERATION_BASE_URL", "").strip() or _required("EMBEDDING_BASE_URL")
+    key = os.getenv("GENERATION_API_KEY", "").strip() or _required("EMBEDDING_API_KEY")
+    return generation, base.rstrip("/"), key
+
+
+def open_complete_stream(
+    user_prompt: str,
+    *,
+    system: str | None = None,
+    handle: StreamHandle | None = None,
+) -> Iterator[str]:
+    """Yield provider deltas. Chat uses this. _complete stays non-streaming."""
+    generation, base, key = _generation_settings()
+    handle = handle or StreamHandle()
+    _CURRENT_STREAM.handle = handle
+    request = urllib.request.Request(
+        f"{base}/chat/completions",
+        data=json.dumps(
+            {
+                "model": generation,
+                "temperature": 0,
+                "stream": True,
+                "messages": [
+                    {"role": "system", "content": resolve_system_prompt(system)},
+                    {"role": "user", "content": user_prompt},
+                ],
+            }
+        ).encode(),
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+        },
+    )
+    collected: list[str] = []
+    aborted = False
+    try:
+        if handle.cancelled:
+            raise GenerationCancelled("Generation cancelled")
+        try:
+            response = urllib.request.urlopen(request, timeout=60)
+        except urllib.error.HTTPError as exc:
+            raise AnswerError(f"Generation request failed ({exc.code})") from exc
+        except urllib.error.URLError as exc:
+            if handle.cancelled:
+                raise GenerationCancelled("Generation cancelled") from exc
+            raise AnswerError("Generation endpoint is not reachable") from exc
+        handle.attach(response)
+        try:
+            while True:
+                if handle.cancelled:
+                    raise GenerationCancelled("Generation cancelled")
+                try:
+                    raw_line = response.readline()
+                except Exception as exc:
+                    if handle.cancelled:
+                        raise GenerationCancelled("Generation cancelled") from exc
+                    raise AnswerError("Generation stream failed") from exc
+                if not raw_line:
+                    if handle.cancelled:
+                        raise GenerationCancelled("Generation cancelled")
+                    break
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line or line.startswith(":"):
+                    continue
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    payload = json.loads(data)
+                    delta = payload["choices"][0].get("delta", {}).get("content")
+                except (KeyError, IndexError, TypeError, json.JSONDecodeError):
+                    continue
+                if isinstance(delta, str) and delta:
+                    collected.append(delta)
+                    yield delta
+        except GenerationCancelled:
+            aborted = True
+            raise
+        finally:
+            # Capture a user abort before the cleanup close marks the handle.
+            aborted = aborted or handle.cancelled
+            handle.cancel()
+    finally:
+        _CURRENT_STREAM.handle = None
+    if aborted:
+        raise GenerationCancelled("Generation cancelled")
+    if not "".join(collected).strip():
+        raise AnswerError("Generation model returned an empty answer")
+
+
+def stream_answer(
+    question: str,
+    context: list[dict],
+    *,
+    system: str | None = None,
+    evaluation: bool = False,
+    handle: StreamHandle | None = None,
+) -> Iterator[str]:
+    """Chat-only streaming twin of generate_answer. Same prompt, no second call."""
+    prompt = _user_prompt(question, context)
+    if evaluation:
+        prompt = f"{prompt}\n\n{_EVALUATION_CONTRACT}"
+    return open_complete_stream(prompt, system=system, handle=handle)
+
+
+def stream_turn(
+    user_message: str, *, system: str, handle: StreamHandle | None = None
+) -> Iterator[str]:
+    """Chat-only streaming twin of complete_turn. Same prompt."""
+    if not user_message.strip():
+        raise AnswerError("User message is empty")
+    return open_complete_stream(user_message, system=system, handle=handle)
 
 
 _EVALUATION_CONTRACT = (

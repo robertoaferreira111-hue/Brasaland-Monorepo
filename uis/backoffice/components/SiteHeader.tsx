@@ -14,7 +14,8 @@ export default function SiteHeader({
     | "telemetry"
     | "reporting"
     | "knowledge"
-    | "rfp";
+    | "rfp"
+    | "chat";
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -31,6 +32,7 @@ export default function SiteHeader({
         <ApiLink href="/reporting" aria-current={current === "reporting" ? "page" : undefined}>Weekly report</ApiLink>
         <ApiLink href="/telemetry" aria-current={current === "telemetry" ? "page" : undefined}>Telemetry</ApiLink>
         <ApiLink href="/knowledge" aria-current={current === "knowledge" ? "page" : undefined}>Manuals</ApiLink>
+        <ApiLink href="/chat" aria-current={current === "chat" ? "page" : undefined}>Manager chat</ApiLink>
         <ApiLink href="/account/profile" aria-current={current === "account" ? "page" : undefined}>Account</ApiLink>
         {current === "password" && <ApiLink href="/account/change-password" aria-current="page">Change password</ApiLink>}
         <button className="nav-logout" type="button" onClick={() => void logout()}>Log out</button>

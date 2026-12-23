@@ -1,0 +1,56 @@
+name: WebSocket chat acceptance
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  chat-backend:
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      REDIS_URL: redis://127.0.0.1:6379/0
+      BRASALAND_ROOT: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv 0.9.6
+        run: pip install "uv==0.9.6"
+      - name: Install API dependencies from the lockfile
+        run: uv sync --frozen --python 3.12 --project services/api
+      - name: Chat session, streaming, and interrupt suites
+        run: |
+          services/api/.venv/bin/pytest \
+            tests/chat/test_websocket_chat.py \
+            tests/chat/test_agent_stream.py \
+            tests/chat/test_interrupt.py \
+            -q --tb=short
+
+  chat-backoffice:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: uis/backoffice
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: uis/backoffice/package-lock.json
+      - name: Install backoffice dependencies
+        run: npm ci
+      - name: Manager chat protocol checks
+        run: npm run test:chat

@@ -10,8 +10,18 @@ services:
       - .env
     environment:
       BRASALAND_ROOT: /opt/brasaland
+      PYTHONPATH: /opt/brasaland/services/api
+      # Overrides the host URL in .env when the API runs inside Compose.
+      QDRANT_URL: http://qdrant:6333
+      # Overrides the host URL in .env when the API runs inside Compose.
+      REDIS_URL: redis://redis:6379/0
     ports:
       - "${API_PORT:-8000}:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
     networks:
       - brasaland-net
     restart: unless-stopped
@@ -63,6 +73,36 @@ services:
     networks:
       - brasaland-net
     restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --maxmemory-policy noeviction --appendonly yes
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - brasaland-net
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    ports:
+      - "127.0.0.1:6333:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - brasaland-net
+    restart: unless-stopped
+
+volumes:
+  redis-data:
+  qdrant_data:
 
 networks:
   brasaland-net:
